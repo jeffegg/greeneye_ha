@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from custom_components.brultech_gem.api import parse_all_settings
 from custom_components.brultech_gem.monitor import GemMonitor, _delta
 from siobrultech_protocols.gem.packets import PacketFormatType
@@ -76,9 +77,91 @@ def test_active_channels_only_exposed_by_default() -> None:
     from custom_components.brultech_gem.settings import enabled_channels
 
     mon = GemMonitor(1)
-    mon.update_from_packet(make_packet(absolute={1: 5, 3: 7}), T0)
+    mon.update_from_packet(make_packet(seconds=0, absolute={1: 5, 3: 7, 4: 9}), T0)
+    assert enabled_channels(mon, {}) == []  # nothing measured yet
+    # channel 4 only shows a counter that does not move: junk, never power
+    mon.update_from_packet(
+        make_packet(seconds=10, absolute={1: 5005, 3: 7007, 4: 9}), T0 + timedelta(seconds=10)
+    )
     assert enabled_channels(mon, {}) == [1, 3]
     assert enabled_channels(mon, {"enabled_channels": ["2"]}) == [2]
+
+
+def test_implausible_power_does_not_mark_channel_active() -> None:
+    mon = GemMonitor(1)
+    mon.update_from_packet(make_packet(seconds=0, absolute={5: 0}), T0)
+    mon.update_from_packet(make_packet(seconds=1, absolute={5: 9_000_000}), T0 + timedelta(seconds=1))
+    assert not mon.channels[4].seen_active
+
+
+def test_consumed_produced_and_net_energy() -> None:
+    mon = GemMonitor(1)
+    mon.update_from_packet(make_packet(seconds=0, absolute={2: 7_200_000}, polarized={2: 1_800_000}), T0)
+    channel = mon.channels[1]
+    channel.net_metering = True
+    assert channel.produced_kwh == 0.5
+    assert channel.consumed_kwh == 1.5
+    assert channel.kwh == 1.0  # 1.5 consumed - 0.5 produced
+    channel.net_metering = False
+    assert channel.produced_kwh == 0
+    assert channel.consumed_kwh == 2.0
+
+
+def test_current_apparent_power_and_power_factor() -> None:
+    mon = GemMonitor(1)
+    mon.update_from_packet(make_packet(seconds=0, absolute={1: 0}, currents={1: 10.0}), T0)
+    mon.update_from_packet(
+        make_packet(seconds=10, absolute={1: 6020}, currents={1: 10.0}), T0 + timedelta(seconds=10)
+    )
+    channel = mon.channels[0]
+    assert channel.amps == 10.0
+    assert channel.watts == 602
+    assert channel.apparent_va == pytest.approx(1205)
+    assert channel.power_factor == pytest.approx(0.4996, abs=1e-3)
+
+
+def test_power_factor_needs_current() -> None:
+    mon = GemMonitor(1)
+    mon.update_from_packet(make_packet(seconds=0, absolute={1: 0}), T0)
+    mon.update_from_packet(make_packet(seconds=10, absolute={1: 1000}), T0 + timedelta(seconds=10))
+    assert mon.channels[0].power_factor is None
+
+
+def test_merged_240v_circuit() -> None:
+    mon = GemMonitor(1)
+    mon.update_from_packet(
+        make_packet(seconds=0, absolute={1: 0, 2: 0}, currents={1: 20.0, 2: 20.0}), T0
+    )
+    mon.update_from_packet(
+        make_packet(seconds=10, absolute={1: 12_000, 2: 12_000}, currents={1: 20.0, 2: 22.0}),
+        T0 + timedelta(seconds=10),
+    )
+    merged = mon.source((1, 2))
+    assert merged.watts == 2400  # both legs add up
+    assert merged.amps == 21.0  # the same current flows through both legs
+    assert merged.kwh == pytest.approx(24_000 / 3_600_000)
+    assert merged.consumed_kwh == pytest.approx(24_000 / 3_600_000)
+    assert merged.apparent_va == pytest.approx((20 + 22) * 120.5)
+    assert merged.power_factor == pytest.approx(2400 / ((20 + 22) * 120.5), abs=1e-3)
+    assert merged.seen_active
+    assert mon.source((1,)) is mon.channels[0]
+    assert mon.source((1, 99)) is None
+
+
+def test_merged_needs_every_leg() -> None:
+    mon = GemMonitor(1)
+    mon.update_from_packet(make_packet(seconds=0, absolute={1: 0, 2: 0}), T0)
+    merged = mon.source((1, 2))
+    assert merged.watts is None
+    assert merged.net_metering is None
+
+
+def test_packet_counter_and_last_packet() -> None:
+    mon = GemMonitor(1)
+    packet = make_packet(seconds=0)
+    mon.update_from_packet(packet, T0)
+    assert mon.packets == 1
+    assert mon.last_packet is packet
 
 
 def test_stale_threshold_uses_interval() -> None:

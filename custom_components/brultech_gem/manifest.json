@@ -10,5 +10,5 @@
   "issue_tracker": "https://github.com/jeffegg/greeneye_ha/issues",
   "loggers": ["siobrultech_protocols", "custom_components.brultech_gem"],
   "requirements": ["siobrultech-protocols==0.13"],
-  "version": "1.0.1"
+  "version": "1.1.0"
 }

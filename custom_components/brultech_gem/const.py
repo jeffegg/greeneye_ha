@@ -41,6 +41,8 @@ CONF_PULSE: Final = "pulse"
 CONF_ENABLED_TEMPS: Final = "enabled_temps"
 CONF_TEMP_NAMES: Final = "temp_names"
 CONF_CONTROL_HOST: Final = "control_host"
+CONF_MERGED: Final = "merged_channels"  # [{"channels": [a, b], "name": "..."}]
+CONF_MAIN_CHANNEL: Final = "main_channel"  # whole-house channel number
 
 # Pulse counter options
 CONF_PULSE_NAME: Final = "name"

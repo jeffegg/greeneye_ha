@@ -74,6 +74,7 @@ class GemEntity(Entity):
 
     async def async_added_to_hass(self) -> None:
         """Subscribe to monitor updates."""
+        await super().async_added_to_hass()
         self.async_on_remove(
             async_dispatcher_connect(
                 self.hass, self.hub.signal_update(self.monitor.serial), self._handle_update

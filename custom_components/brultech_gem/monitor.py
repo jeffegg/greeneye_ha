@@ -20,6 +20,9 @@ _PULSE_MOD = 1 << 24  # 3 byte counter
 _WATT_SECONDS_MOD = 1 << 40  # 5 byte counter
 _WS_PER_KWH = 1000 * 3600
 _MIN_TEMPERATURE = -100.0  # below this a reading is a missing probe in either unit
+# Unused inputs read uninitialised memory; a real circuit never draws this much.
+_MAX_PLAUSIBLE_WATTS = 1_000_000
+_MIN_APPARENT_VA = 1.0
 
 
 def _delta(cur: int, prev: int, modulus: int) -> int:
@@ -48,21 +51,127 @@ class ChannelData:
     net_metering: bool | None = None
     ct_type: int | None = None
     ct_range: int | None = None
+    voltage: float | None = None
+    # Net energy (consumed minus produced) added by the last packet, in watt-seconds.
+    delta_net_ws: float | None = None
+    # True once real power was measured: unused inputs only ever show junk.
+    seen_active: bool = False
+
+    @property
+    def _produced_ws(self) -> int:
+        # Polarized counters are only meaningful on net-metering channels.
+        return (self.polarized_ws or 0) if self.net_metering else 0
+
+    @property
+    def consumed_kwh(self) -> float | None:
+        """Energy taken from the grid / load side, only ever increasing."""
+        if self.absolute_ws is None:
+            return None
+        return (self.absolute_ws - self._produced_ws) / _WS_PER_KWH
+
+    @property
+    def produced_kwh(self) -> float | None:
+        """Energy fed back (net metering channels only)."""
+        if self.absolute_ws is None:
+            return None
+        return self._produced_ws / _WS_PER_KWH
 
     @property
     def kwh(self) -> float | None:
         """Net energy: consumed minus produced."""
         if self.absolute_ws is None:
             return None
-        # Polarized counters are only meaningful on net-metering channels.
-        produced = (self.polarized_ws or 0) if self.net_metering else 0
-        consumed = self.absolute_ws - produced
-        return (consumed - produced) / _WS_PER_KWH
+        produced = self._produced_ws
+        return (self.absolute_ws - 2 * produced) / _WS_PER_KWH
+
+    @property
+    def apparent_va(self) -> float | None:
+        """Apparent power from the measured current and line voltage."""
+        if self.amps is None or self.voltage is None:
+            return None
+        return self.amps * self.voltage
+
+    @property
+    def power_factor(self) -> float | None:
+        """Real power divided by apparent power (0..1)."""
+        return _power_factor(self.watts, self.apparent_va)
 
     @property
     def has_activity(self) -> bool:
         """True if the channel ever recorded anything."""
         return bool(self.absolute_ws) or bool(self.amps)
+
+
+def _power_factor(watts: float | None, apparent: float | None) -> float | None:
+    if watts is None or apparent is None or apparent < _MIN_APPARENT_VA:
+        return None
+    return min(abs(watts) / apparent, 1.0)
+
+
+def _sum(values: list[float | None]) -> float | None:
+    if any(v is None for v in values):
+        return None
+    return float(sum(v for v in values if v is not None))
+
+
+class MergedChannel:
+    """Two CT channels measuring the two legs of one 240 V circuit.
+
+    Each leg is metered against the single measured line voltage, so power and
+    energy of the circuit are the sums. The load current flows through both
+    legs, so the circuit current is the average (not the sum) of the legs.
+    """
+
+    def __init__(self, legs: tuple[ChannelData, ChannelData]) -> None:
+        self.legs = legs
+
+    @property
+    def number(self) -> int:
+        return self.legs[0].number
+
+    @property
+    def watts(self) -> float | None:
+        return _sum([leg.watts for leg in self.legs])
+
+    @property
+    def kwh(self) -> float | None:
+        return _sum([leg.kwh for leg in self.legs])
+
+    @property
+    def consumed_kwh(self) -> float | None:
+        return _sum([leg.consumed_kwh for leg in self.legs])
+
+    @property
+    def produced_kwh(self) -> float | None:
+        return _sum([leg.produced_kwh for leg in self.legs])
+
+    @property
+    def amps(self) -> float | None:
+        total = _sum([leg.amps for leg in self.legs])
+        return None if total is None else total / len(self.legs)
+
+    @property
+    def apparent_va(self) -> float | None:
+        return _sum([leg.apparent_va for leg in self.legs])
+
+    @property
+    def power_factor(self) -> float | None:
+        return _power_factor(self.watts, self.apparent_va)
+
+    @property
+    def net_metering(self) -> bool | None:
+        flags = [leg.net_metering for leg in self.legs]
+        if any(flags):
+            return True
+        return None if any(flag is None for flag in flags) else False
+
+    @property
+    def delta_net_ws(self) -> float | None:
+        return _sum([leg.delta_net_ws for leg in self.legs])
+
+    @property
+    def seen_active(self) -> bool:
+        return any(leg.seen_active for leg in self.legs)
 
 
 @dataclass(slots=True)
@@ -102,6 +211,19 @@ class GemMonitor:
         default_factory=lambda: [TemperatureData(n + 1) for n in range(NUM_TEMPERATURE_SENSORS)]
     )
     available: bool = False
+    packets: int = 0  # number of packets processed so far
+    last_packet: Packet | None = None
+
+    def source(self, numbers: tuple[int, ...]) -> ChannelData | MergedChannel | None:
+        """A single channel, or two channels merged into one 240 V circuit."""
+        if any(not 1 <= n <= len(self.channels) for n in numbers):
+            return None
+        legs = tuple(self.channels[n - 1] for n in numbers)
+        if len(legs) == 1:
+            return legs[0]
+        if len(legs) == 2:
+            return MergedChannel((legs[0], legs[1]))
+        return None
 
     @property
     def num_channels(self) -> int:
@@ -176,11 +298,17 @@ class GemMonitor:
                     and channel.polarized_ws is not None
                     else 0
                 )
-                consumed = d_abs - d_pol
-                channel.watts = (consumed - d_pol) / elapsed
+                net = (d_abs - d_pol) - d_pol
+                channel.delta_net_ws = float(net)
+                channel.watts = net / elapsed
+                if 1 <= abs(channel.watts) <= _MAX_PLAUSIBLE_WATTS:
+                    channel.seen_active = True
+            else:
+                channel.delta_net_ws = None
             channel.absolute_ws = new_abs
             channel.polarized_ws = new_pol
             channel.amps = packet.currents[idx] if packet.currents else None
+            channel.voltage = packet.voltage
 
         for idx, pulse in enumerate(self.pulses):
             if idx >= len(packet.pulse_counts):
@@ -199,4 +327,6 @@ class GemMonitor:
         self.voltage = packet.voltage
         self.seconds = packet.seconds
         self.last_seen = now
+        self.last_packet = packet
+        self.packets += 1
         self.available = True

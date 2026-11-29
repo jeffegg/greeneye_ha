@@ -18,7 +18,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import callback
-from homeassistant.helpers import selector
+from homeassistant.helpers import entity_registry as er, selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import api
@@ -32,6 +32,8 @@ from .const import (
     CONF_ENABLED_PULSE,
     CONF_ENABLED_TEMPS,
     CONF_IGNORED_SERIALS,
+    CONF_MAIN_CHANNEL,
+    CONF_MERGED,
     CONF_MONITORS,
     CONF_POLL_INTERVAL,
     CONF_PULSE,
@@ -61,6 +63,10 @@ from .settings import (
     enabled_channels,
     enabled_pulses,
     enabled_temps,
+    exposed_channels,
+    format_merged,
+    main_channel,
+    parse_merged,
     pulse_options,
     temp_name,
 )
@@ -379,7 +385,7 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
         """What to configure for the selected GEM."""
         hub = self._hub
         assert hub is not None and self._serial is not None
-        menu = ["channels", "pulses", "temperatures"]
+        menu = ["channels", "merged_channels", "rescan_channels", "pulses", "temperatures"]
         if hub.device_type == DEVICE_TYPE_DASHBOX:
             menu.append("control_host")
         if hub.control_endpoint(self._serial) is not None:
@@ -400,15 +406,21 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
         opts = self._monitor_opts()
         if user_input is not None:
             self._queue = sorted(int(n) for n in user_input["channels"])
+            self._pending = {CONF_MAIN_CHANNEL: user_input.get(CONF_MAIN_CHANNEL, "none")}
             return await self.async_step_channel_names()
         numbers = [str(n) for n in range(1, monitor.num_channels + 1)]
+        current_main = main_channel(monitor, opts)
         return self.async_show_form(
             step_id="channels",
             data_schema=vol.Schema(
                 {
                     vol.Required(
                         "channels", default=[str(n) for n in enabled_channels(monitor, opts)]
-                    ): _dropdown(numbers, multiple=True)
+                    ): _dropdown(numbers, multiple=True),
+                    vol.Required(
+                        CONF_MAIN_CHANNEL,
+                        default="none" if current_main is None else str(current_main),
+                    ): _dropdown(["none", *numbers]),
                 }
             ),
             description_placeholders={"serial": str(self._serial)},
@@ -426,11 +438,15 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
                 for n in queue
                 if user_input.get(f"Channel {n}", "").strip()
             }
-            return self.async_create_entry(
-                data=self._save_monitor(
-                    **{CONF_ENABLED_CHANNELS: queue, CONF_CHANNEL_NAMES: names}
-                )
-            )
+            main = (self._pending or {}).get(CONF_MAIN_CHANNEL, "none")
+            updates: dict[str, Any] = {CONF_ENABLED_CHANNELS: queue, CONF_CHANNEL_NAMES: names}
+            options = self._save_monitor(**updates)
+            monitor_options = options[CONF_MONITORS][str(self._serial)]
+            if main in (None, "", "none"):
+                monitor_options.pop(CONF_MAIN_CHANNEL, None)
+            else:
+                monitor_options[CONF_MAIN_CHANNEL] = int(main)
+            return self.async_create_entry(data=options)
         return self.async_show_form(
             step_id="channel_names",
             data_schema=vol.Schema(
@@ -444,6 +460,67 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
             ),
             description_placeholders={"serial": str(self._serial)},
         )
+
+    # ---- merged (240 V) channels
+
+    async def async_step_merged_channels(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pair two channels (the two legs of a 240 V circuit) into one."""
+        monitor = self._monitor
+        opts = self._monitor_opts()
+        errors: dict[str, str] = {}
+        text = format_merged(opts)
+        if user_input is not None:
+            text = user_input.get(CONF_MERGED, "")
+            try:
+                merged = parse_merged(text)
+                if any(n > len(monitor.channels) for item in merged for n in item["channels"]):
+                    raise ValueError("invalid_merged")
+            except ValueError as err:
+                errors["base"] = "overlapping_channels" if str(err) == "merged_overlap" else "invalid_merged"
+            else:
+                options = self._save_monitor(**{CONF_MERGED: merged})
+                if not merged:
+                    options[CONF_MONITORS][str(self._serial)].pop(CONF_MERGED, None)
+                return self.async_create_entry(data=options)
+        return self.async_show_form(
+            step_id="merged_channels",
+            data_schema=vol.Schema({vol.Optional(CONF_MERGED, default=text): _text()}),
+            errors=errors,
+            description_placeholders={"serial": str(self._serial)},
+        )
+
+    # ---- rescan
+
+    async def async_step_rescan_channels(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Forget the channel selection and expose only channels that show real power."""
+        if user_input is None:
+            return self.async_show_form(
+                step_id="rescan_channels",
+                data_schema=vol.Schema({}),
+                description_placeholders={"serial": str(self._serial)},
+            )
+        monitor = self._monitor
+        options = self._save_monitor()
+        monitor_options = options[CONF_MONITORS][str(self._serial)]
+        monitor_options.pop(CONF_ENABLED_CHANNELS, None)
+        wanted = set(exposed_channels(monitor, monitor_options))
+        main = main_channel(monitor, monitor_options)
+        if main is not None:
+            wanted.add(main)
+        registry = er.async_get(self.hass)
+        prefix = f"{self.config_entry.entry_id}_{self._serial}_ch"
+        for entry in er.async_entries_for_config_entry(registry, self.config_entry.entry_id):
+            unique_id = entry.unique_id
+            if not unique_id.startswith(prefix):
+                continue
+            digits = unique_id[len(prefix) :].split("_", 1)[0]
+            if digits.isdigit() and int(digits) not in wanted:
+                registry.async_remove(entry.entity_id)
+        return self.async_create_entry(data=options)
 
     # ---- temperatures
 

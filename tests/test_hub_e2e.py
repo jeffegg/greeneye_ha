@@ -109,7 +109,16 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Env:
     return environment
 
 
-def make_hub(env: Env, *, device_type: str, mode: str, host: str, port: int, **options: Any):
+def make_hub(
+    env: Env,
+    *,
+    device_type: str,
+    mode: str,
+    host: str,
+    port: int,
+    entry_id: str = "entry1",
+    **options: Any,
+):
     tasks: list[asyncio.Task[Any]] = []
 
     def create_task(_hass: Any, coro: Any, name: str) -> asyncio.Task[Any]:
@@ -118,8 +127,8 @@ def make_hub(env: Env, *, device_type: str, mode: str, host: str, port: int, **o
         return task
 
     entry = SimpleNamespace(
-        entry_id="entry1",
-        title="test",
+        entry_id=entry_id,
+        title=f"test {entry_id}",
         data={
             CONF_DEVICE_TYPE: device_type,
             CONF_CONNECTION_MODE: mode,
@@ -235,7 +244,7 @@ async def test_listen_mode_rejects_unknown_source(env: Env) -> None:
 
 
 async def test_dashbox_multiple_gems_and_control_host(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+    env: Env, monkeypatch: pytest.MonkeyPatch, issues: dict[str, Any]
 ) -> None:
     gem_a = FakeGem(serial=1004567)  # directly controllable (control_host)
     gem_b = FakeGem(serial=1009999)
@@ -266,10 +275,15 @@ async def test_dashbox_multiple_gems_and_control_host(
         assert hub.monitors[gem_b.serial].settings is None
         assert any("RQSALL" in c for c in gem_a.commands)
         assert not any("RQSALL" in c for c in dashbox.commands)  # DashBox never gets commands
+        # the GEM without a command address gets a repair issue, the other one does not
+        await wait_for(lambda: hub.signal_new_monitor in env.signals)
+        assert f"dashbox_no_control_host_entry1_{gem_b.serial}" in issues
+        assert f"dashbox_no_control_host_entry1_{gem_a.serial}" not in issues
     finally:
         await hub.async_stop()
         await gem_a.stop()
         await dashbox.stop()
+    assert not issues  # cleaned up when the entry stops
 
 
 async def test_ignored_serials(env: Env) -> None:
@@ -292,3 +306,93 @@ async def test_ignored_serials(env: Env) -> None:
     finally:
         await hub.async_stop()
         await gem.stop()
+
+
+async def test_unreadable_settings_raise_and_clear_repair_issue(
+    env: Env, monkeypatch: pytest.MonkeyPatch, issues: dict[str, Any]
+) -> None:
+    gem = FakeGem()
+    await gem.start()
+    hub = make_hub(env, device_type=DEVICE_TYPE_GEM, mode=MODE_CONNECT, host="127.0.0.1", port=gem.port)
+    try:
+        await hub.async_start()
+        await wait_for(lambda: gem.clients)
+        await gem.push(absolute={1: 1})
+        await wait_for(lambda: SERIAL in hub.monitors)
+        await wait_for(lambda: hub.monitors[SERIAL].settings is not None, timeout=15)
+        assert not issues
+
+        async def failing(*_args: Any, **_kwargs: Any) -> Any:
+            raise hub_module.HomeAssistantError("no answer")
+
+        original = hub.async_call_api
+        monkeypatch.setattr(hub, "async_call_api", failing)
+        await hub.async_refresh_settings(hub.monitors[SERIAL])
+        assert f"settings_unreadable_entry1_{SERIAL}" in issues
+        monkeypatch.setattr(hub, "async_call_api", original)
+        await hub.async_refresh_settings(hub.monitors[SERIAL])
+        assert not issues
+    finally:
+        await hub.async_stop()
+        await gem.stop()
+
+
+async def test_two_gems_in_connect_mode_stay_separate(env: Env) -> None:
+    """Two entries (two GEMs on different VLANs) never mix their data."""
+    gem_a, gem_b = FakeGem(serial=1004567), FakeGem(serial=1009999)
+    await gem_a.start()
+    await gem_b.start()
+    hub_a = make_hub(
+        env, device_type=DEVICE_TYPE_GEM, mode=MODE_CONNECT, host="127.0.0.1", port=gem_a.port, entry_id="a"
+    )
+    hub_b = make_hub(
+        env, device_type=DEVICE_TYPE_GEM, mode=MODE_CONNECT, host="127.0.0.1", port=gem_b.port, entry_id="b"
+    )
+    try:
+        await hub_a.async_start()
+        await hub_b.async_start()
+        await wait_for(lambda: gem_a.clients and gem_b.clients)
+        for _ in range(2):
+            await gem_a.push(absolute={1: 3_600_000})
+            await gem_b.push(absolute={2: 7_200_000})
+        await wait_for(lambda: gem_a.serial in hub_a.monitors and gem_b.serial in hub_b.monitors)
+        assert set(hub_a.monitors) == {gem_a.serial}
+        assert set(hub_b.monitors) == {gem_b.serial}
+        assert hub_a.monitors[gem_a.serial].channels[0].absolute_ws == 3_600_000
+        assert hub_b.monitors[gem_b.serial].channels[1].absolute_ws == 7_200_000
+        assert hub_a.signal_update(1) != hub_b.signal_update(1)
+        assert hub_a.signal_new_monitor != hub_b.signal_new_monitor
+    finally:
+        await hub_a.async_stop()
+        await hub_b.async_stop()
+        await gem_a.stop()
+        await gem_b.stop()
+
+
+async def test_two_listen_entries_share_a_port_and_route_by_source(env: Env) -> None:
+    port = free_port()
+    hub_a = make_hub(
+        env, device_type=DEVICE_TYPE_GEM, mode=MODE_LISTEN, host="127.0.0.1", port=port, entry_id="a"
+    )
+    hub_b = make_hub(
+        env, device_type=DEVICE_TYPE_GEM, mode=MODE_LISTEN, host="127.0.0.2", port=port, entry_id="b"
+    )
+    writers = []
+    try:
+        await hub_a.async_start()
+        await hub_b.async_start()
+        for source, serial in (("127.0.0.1", 1004567), ("127.0.0.2", 1009999)):
+            _reader, writer = await asyncio.open_connection(
+                "127.0.0.1", port, local_addr=(source, 0)
+            )
+            writers.append(writer)
+            writer.write(FakeGem(serial=serial).packet(absolute={1: 5}))
+            await writer.drain()
+        await wait_for(lambda: hub_a.monitors and hub_b.monitors)
+        assert set(hub_a.monitors) == {1004567}
+        assert set(hub_b.monitors) == {1009999}
+    finally:
+        for writer in writers:
+            writer.close()
+        await hub_a.async_stop()
+        await hub_b.async_stop()

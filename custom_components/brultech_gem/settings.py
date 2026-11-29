@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass
@@ -12,6 +14,8 @@ from .const import (
     CONF_ENABLED_CHANNELS,
     CONF_ENABLED_PULSE,
     CONF_ENABLED_TEMPS,
+    CONF_MAIN_CHANNEL,
+    CONF_MERGED,
     CONF_PULSE,
     CONF_PULSE_DEVICE_CLASS,
     CONF_PULSE_NAME,
@@ -31,15 +35,108 @@ PULSE_DEVICE_CLASSES: dict[str, SensorDeviceClass] = {
 def enabled_channels(monitor: GemMonitor, options: dict[str, Any]) -> list[int]:
     """Channel numbers (1-based) to expose.
 
-    Until the user picks channels explicitly, expose the ones that have ever
-    recorded something. That avoids dozens of dead entities for a GEM with only a
-    few CTs installed (and for each GEM relayed through a DashBox).
+    Until the user picks channels explicitly, expose the ones that have shown real
+    power. Unused CT inputs report junk counters but never any power, so this
+    avoids dozens of dead entities (also for each GEM relayed through a DashBox).
+    Channels beyond the channel count reported by the GEM are never exposed.
     """
     configured = options.get(CONF_ENABLED_CHANNELS)
     if configured is not None:
         return sorted(int(n) for n in configured if 1 <= int(n) <= len(monitor.channels))
     limit = monitor.num_channels
-    return [c.number for c in monitor.channels if c.number <= limit and c.has_activity]
+    return [c.number for c in monitor.channels if c.number <= limit and c.seen_active]
+
+
+@dataclass(frozen=True)
+class MergedSpec:
+    """Two channels combined into one 240 V circuit."""
+
+    numbers: tuple[int, int]
+    name: str
+
+
+_MERGED_RE = re.compile(r"^\s*(\d+)\s*\+\s*(\d+)\s*(?:=\s*(.*?))?\s*$")
+
+
+def parse_merged(text: str) -> list[dict[str, Any]]:
+    """Parse "1+2=Dryer, 3+4" into option dicts; raises ValueError when invalid."""
+    result: list[dict[str, Any]] = []
+    used: set[int] = set()
+    for part in re.split(r"[,;\n]", text):
+        if not part.strip():
+            continue
+        match = _MERGED_RE.match(part)
+        if match is None:
+            raise ValueError("invalid_merged")
+        first, second = int(match.group(1)), int(match.group(2))
+        if first == second or not (1 <= first <= 48 and 1 <= second <= 48):
+            raise ValueError("invalid_merged")
+        if first in used or second in used:
+            raise ValueError("merged_overlap")
+        used.update((first, second))
+        result.append({"channels": [first, second], "name": (match.group(3) or "").strip()})
+    return result
+
+
+def format_merged(options: dict[str, Any]) -> str:
+    """Inverse of parse_merged for pre-filling the form."""
+    parts = []
+    for item in options.get(CONF_MERGED, []):
+        first, second = item["channels"]
+        name = item.get("name") or ""
+        parts.append(f"{first}+{second}" + (f"={name}" if name else ""))
+    return ", ".join(parts)
+
+
+def merged_specs(monitor: GemMonitor, options: dict[str, Any]) -> list[MergedSpec]:
+    """Merged pairs that exist on this monitor (invalid or overlapping ones are skipped)."""
+    specs: list[MergedSpec] = []
+    used: set[int] = set()
+    for item in options.get(CONF_MERGED, []):
+        try:
+            first, second = (int(n) for n in item["channels"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        numbers = {first, second}
+        if len(numbers) != 2 or numbers & used:
+            continue
+        if any(not 1 <= n <= len(monitor.channels) for n in numbers):
+            continue
+        used |= numbers
+        specs.append(MergedSpec((first, second), item.get("name") or f"Channels {first}+{second}"))
+    return specs
+
+
+def single_channels(monitor: GemMonitor, options: dict[str, Any]) -> list[int]:
+    """Enabled channels that are not part of a merged pair."""
+    merged = {n for spec in merged_specs(monitor, options) for n in spec.numbers}
+    return [n for n in enabled_channels(monitor, options) if n not in merged]
+
+
+def exposed_channels(monitor: GemMonitor, options: dict[str, Any]) -> list[int]:
+    """Every physical channel that is exposed, alone or as part of a merged pair."""
+    merged = {n for spec in merged_specs(monitor, options) for n in spec.numbers}
+    return sorted(set(enabled_channels(monitor, options)) | merged)
+
+
+def main_channel(monitor: GemMonitor, options: dict[str, Any]) -> int | None:
+    """The whole-house channel, if configured and present."""
+    value = options.get(CONF_MAIN_CHANNEL)
+    if value in (None, "", "none"):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if 1 <= number <= len(monitor.channels) else None
+
+
+def metered_sources(monitor: GemMonitor, options: dict[str, Any]) -> list[tuple[int, ...]]:
+    """Everything except the main channel that adds up to the whole-house reading."""
+    main = main_channel(monitor, options)
+    sources: list[tuple[int, ...]] = [spec.numbers for spec in merged_specs(monitor, options)]
+    sources += [(n,) for n in single_channels(monitor, options)]
+    return [s for s in sources if main not in s]
 
 
 def channel_name(number: int, options: dict[str, Any]) -> str:

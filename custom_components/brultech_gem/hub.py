@@ -21,6 +21,7 @@ from siobrultech_protocols.gem.protocol import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 
@@ -76,6 +77,7 @@ class GemHub:
         self._server: ListenServer | None = None
         self._last_rx = time.monotonic()
         self._offline_logged = False
+        self._issue_ids: set[str] = set()
 
         prefix = f"{DOMAIN}_{entry.entry_id}"
         self.signal_new_monitor = f"{prefix}_new_monitor"
@@ -173,6 +175,9 @@ class GemHub:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._protocols.clear()
         self._api_protocols.clear()
+        for issue_id in self._issue_ids:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+        self._issue_ids.clear()
 
     # ------------------------------------------------------- connection (HA -> device)
 
@@ -298,8 +303,29 @@ class GemHub:
         """Publish a new monitor, once its settings (channel count etc.) are known."""
         if self.control_endpoint(monitor.serial) is not None:
             await self.async_refresh_settings(monitor)
+        else:
+            self._set_issue("dashbox_no_control_host", monitor.serial, True)
         async_dispatcher_send(self.hass, self.signal_new_monitor, monitor)
         self._notify_hub()
+
+    @callback
+    def _set_issue(self, kind: str, serial: int, active: bool) -> None:
+        """Create or clear a repair issue about one monitor."""
+        issue_id = f"{kind}_{self.entry.entry_id}_{serial}"
+        if active:
+            self._issue_ids.add(issue_id)
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=kind,
+                translation_placeholders={"serial": str(serial), "name": self.entry.title},
+            )
+        elif issue_id in self._issue_ids:
+            self._issue_ids.discard(issue_id)
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     @callback
     def _notify_hub(self) -> None:
@@ -371,7 +397,9 @@ class GemHub:
             settings = await self.async_call_api(monitor, api.get_all_settings)
         except HomeAssistantError as err:
             _LOGGER.debug("Could not read settings of GEM %s: %s", monitor.serial, err)
+            self._set_issue("settings_unreadable", monitor.serial, True)
             return
+        self._set_issue("settings_unreadable", monitor.serial, False)
         monitor.apply_settings(settings)
         async_dispatcher_send(self.hass, self.signal_update(monitor.serial))
 

@@ -97,15 +97,108 @@ async def test_channels_and_names() -> None:
     serializable(select)
     menu = await flow.async_step_monitor_select({"monitor": str(SERIAL)})
     assert menu["type"] == "menu"
-    assert menu["menu_options"] == ["channels", "pulses", "temperatures", "ct_settings"]
+    assert menu["menu_options"] == [
+        "channels",
+        "merged_channels",
+        "rescan_channels",
+        "pulses",
+        "temperatures",
+        "ct_settings",
+    ]
 
     form = await flow.async_step_channels()
     serializable(form)
-    names = await flow.async_step_channels({"channels": ["1", "2"]})
+    names = await flow.async_step_channels({"channels": ["1", "2"], "main_channel": "1"})
     serializable(names)
     done = await flow.async_step_channel_names({"Channel 1": "Mains", "Channel 2": " "})
     assert done["data"]["monitors"][str(SERIAL)]["enabled_channels"] == [1, 2]
     assert done["data"]["monitors"][str(SERIAL)]["channel_names"] == {"1": "Mains"}
+    assert done["data"]["monitors"][str(SERIAL)]["main_channel"] == 1
+
+
+async def test_main_channel_can_be_cleared() -> None:
+    flow, *_ = make_flow(options={"monitors": {str(SERIAL): {"main_channel": 1}}})
+    await flow.async_step_monitor_select({"monitor": str(SERIAL)})
+    form = await flow.async_step_channels()
+    schema = {str(k): k for k in form["data_schema"].schema}
+    assert schema["main_channel"].default() == "1"
+    await flow.async_step_channels({"channels": ["1"], "main_channel": "none"})
+    done = await flow.async_step_channel_names({"Channel 1": ""})
+    assert "main_channel" not in done["data"]["monitors"][str(SERIAL)]
+
+
+async def test_merged_channels_step() -> None:
+    flow, *_ = make_flow()
+    await flow.async_step_monitor_select({"monitor": str(SERIAL)})
+    serializable(await flow.async_step_merged_channels())
+
+    bad = await flow.async_step_merged_channels({"merged_channels": "1+1"})
+    assert bad["errors"] == {"base": "invalid_merged"}
+    bad = await flow.async_step_merged_channels({"merged_channels": "1+2, 2+3"})
+    assert bad["errors"] == {"base": "overlapping_channels"}
+    bad = await flow.async_step_merged_channels({"merged_channels": "1+99"})
+    assert bad["errors"] == {"base": "invalid_merged"}
+    bad = await flow.async_step_merged_channels({"merged_channels": "hello"})
+    assert bad["errors"] == {"base": "invalid_merged"}
+
+    done = await flow.async_step_merged_channels({"merged_channels": "1+2=Dryer"})
+    assert done["type"] == "create_entry"
+    assert done["data"]["monitors"][str(SERIAL)]["merged_channels"] == [
+        {"channels": [1, 2], "name": "Dryer"}
+    ]
+
+
+async def test_merged_channels_prefilled_and_removable() -> None:
+    flow, *_ = make_flow(
+        options={"monitors": {str(SERIAL): {"merged_channels": [{"channels": [1, 2], "name": "Dryer"}]}}}
+    )
+    await flow.async_step_monitor_select({"monitor": str(SERIAL)})
+    form = await flow.async_step_merged_channels()
+    (key,) = form["data_schema"].schema
+    assert key.default() == "1+2=Dryer"
+    done = await flow.async_step_merged_channels({"merged_channels": ""})
+    assert "merged_channels" not in done["data"]["monitors"][str(SERIAL)]
+
+
+async def test_rescan_forgets_selection_and_removes_stale_entities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from custom_components.brultech_gem import config_flow
+
+    unique = lambda suffix: f"e1_{SERIAL}_{suffix}"  # noqa: E731
+    entries = [
+        SimpleNamespace(entity_id="sensor.keep_power", unique_id=unique("ch1_power")),
+        SimpleNamespace(entity_id="sensor.stale_power", unique_id=unique("ch7_power")),
+        SimpleNamespace(entity_id="sensor.stale_ct", unique_id=unique("ch7_ct_type")),
+        SimpleNamespace(entity_id="sensor.voltage", unique_id=unique("voltage")),
+        SimpleNamespace(entity_id="sensor.other", unique_id=f"e1_555_ch7_power"),
+    ]
+    removed: list[str] = []
+    registry = SimpleNamespace(async_remove=removed.append)
+    monkeypatch.setattr(
+        config_flow,
+        "er",
+        SimpleNamespace(
+            async_get=lambda _hass: registry,
+            async_entries_for_config_entry=lambda _reg, _id: entries,
+        ),
+    )
+    flow, *_ = make_flow(
+        options={"monitors": {str(SERIAL): {"enabled_channels": [1, 2, 7], "channel_names": {"1": "Main"}}}}
+    )
+    monitor = flow._hub.monitors[SERIAL]
+    monitor.update_from_packet(make_packet(seconds=1010, absolute={1: 10_000, 2: 50}))
+    await flow.async_step_monitor_select({"monitor": str(SERIAL)})
+
+    confirm = await flow.async_step_rescan_channels()
+    assert confirm["type"] == "form"
+    assert removed == []
+    done = await flow.async_step_rescan_channels({})
+    assert done["type"] == "create_entry"
+    options = done["data"]["monitors"][str(SERIAL)]
+    assert "enabled_channels" not in options
+    assert options["channel_names"] == {"1": "Main"}
+    assert sorted(removed) == ["sensor.stale_ct", "sensor.stale_power"]
 
 
 async def test_temperatures() -> None:

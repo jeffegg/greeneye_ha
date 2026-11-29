@@ -47,22 +47,62 @@ Several listen-mode entries can share the same port; each is matched by its sour
 
 ## Entities
 
-Per GEM device: voltage, power / energy / (disabled by default) current per active channel, pulse
-counter totals and rates, temperature probes. The link itself has a diagnostic *Connection* sensor.
-Channels that never recorded anything are not created until you choose them in the options.
+Per GEM device: voltage, pulse counter totals and rates, temperature probes and, per channel with
+real activity:
+
+| Sensor | Default | Notes |
+| --- | --- | --- |
+| Power | on | from energy differences between packets |
+| Energy | on | net energy (consumed minus produced) |
+| Energy consumed | on | `total_increasing`, use it in the Energy dashboard |
+| Energy produced | on | only on net-metering channels (needs readable GEM settings) |
+| Current | on | amps measured by the GEM |
+| Apparent power | off | current x line voltage (VA) |
+| Power factor | off | real / apparent power, in % |
+
+The link itself has a diagnostic *Connection* sensor. Unused CT inputs report junk counters but
+never power, so a channel is only created once it has shown real power. Use *Configure a GEM >
+Re-scan channels* to go back to that automatic selection (it also removes entities of channels
+that do not qualify) or pick channels yourself under *Channels*.
 
 Energy is net energy (consumed minus produced) in kWh; power is calculated from the difference between
 packets, so it appears after the second packet. Entities become unavailable when no packet arrives
 for 5 packet intervals (at least 90 s).
+
+## 240 V circuits (merged channels)
+
+A 240 V load (dryer, range, heat pump) is measured with one CT on each leg, i.e. two channels.
+Under *Configure a GEM > Merge channels for 240 V circuits* list the pairs, for example
+`1+2=Dryer, 3+4=Oven`. Each pair becomes one set of sensors:
+
+* power, energy, consumed / produced energy and apparent power are the **sum** of both legs
+* current is the **average** of both legs (the same current flows through both)
+* power factor is computed from the summed power and apparent power
+* *leg 1* / *leg 2* current (and, disabled by default, power) sensors show each CT separately,
+  which helps to spot a CT that is missing or clamped the wrong way
+
+The two channels are no longer created as separate sensors. A channel can be part of one pair
+only. If your GEM measures a leg against its own voltage reference this is still correct, because
+the GEM computes each leg's energy itself.
+
+## Whole-house channel
+
+Choose a *Whole-house channel* in *Configure a GEM > Channels and whole-house channel* to get
+*Unmetered power* and *Unmetered energy* sensors: the whole-house reading minus every other
+metered circuit (merged pairs count once). The energy sensor accumulates from the moment it is
+created and keeps its value across restarts, so it never decreases (it starts at 0). Negative
+differences (mismatched CTs) are clamped to zero.
 
 ## Control (read + write)
 
 When commands can reach the GEM:
 
 * number *Packet send interval*, select *Packet format*
+* numbers *CT type* and *CT range* for every exposed channel (disabled by default, raw GEM values:
+  type 0-255, range 0-15)
 * buttons *Synchronize clock*, *Read settings*, *Reset all counters*, *Reset pulse counters*
   (the two resets are disabled by default)
-* options > *CT type and range* sets raw CT type (0-255) and range (0-15) per channel
+* options > *CT type and range* sets the same values from the options dialog
 * options > *Point a GEM at this Home Assistant* changes the GEM packet destination
 
 **DashBox**: it forwards packets but does not accept API commands. To control a GEM behind a
@@ -73,8 +113,22 @@ verified before it is saved.
 ## Options
 
 * *General*: poll interval, temperature unit (auto / C / F), ignored GEM serial numbers.
-* *Configure a GEM*: choose channels and names, pulse counters (name, unit, units per pulse,
-  rate time unit, water/gas device class) and temperature probes.
+* *Configure a GEM*: choose channels and names, a whole-house channel, 240 V pairs, re-scan,
+  pulse counters (name, unit, units per pulse, rate time unit, water/gas device class) and
+  temperature probes.
+
+## Diagnostics and repairs
+
+*Download diagnostics* on the integration page gives the redacted configuration, per channel counters
+and the last raw packet of every GEM; attach it to bug reports. Repair issues are raised when a
+DashBox GEM has no command address and when a GEM's settings cannot be read.
+
+## Troubleshooting
+
+* Many channels with absurd values or no settings: the GEM behind a DashBox cannot be queried.
+  Set *Address used to send commands* and use *Re-scan channels*.
+* Energy counters start at the value stored in the GEM; reset them with the *Reset all counters*
+  button if they were never reset.
 
 ## Notes
 

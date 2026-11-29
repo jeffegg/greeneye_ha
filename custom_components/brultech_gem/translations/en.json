@@ -48,7 +48,7 @@
         "title": "Options",
         "menu_options": {
           "general": "General settings",
-          "monitor_select": "Configure a GEM (channels, pulse counters, temperatures, CTs)",
+          "monitor_select": "Configure a GEM (channels, 240 V pairs, pulse counters, temperatures, CTs)",
           "packet_destination": "Point a GEM at this Home Assistant"
         }
       },
@@ -74,17 +74,24 @@
       "monitor_menu": {
         "title": "GEM {serial}",
         "menu_options": {
-          "channels": "Channels",
+          "channels": "Channels and whole-house channel",
           "pulses": "Pulse counters",
           "temperatures": "Temperature sensors",
           "control_host": "Address used to send commands",
-          "ct_settings": "CT type and range"
+          "ct_settings": "CT type and range",
+          "merged_channels": "Merge channels for 240 V circuits",
+          "rescan_channels": "Re-scan channels (hide unused ones)"
         }
       },
       "channels": {
         "title": "Channels of GEM {serial}",
         "data": {
-          "channels": "Channels to create"
+          "channels": "Channels to create",
+          "main_channel": "Whole-house channel"
+        },
+        "data_description": {
+          "channels": "Channels that become entities. Channels that are part of a merged pair are always created.",
+          "main_channel": "Optional. Adds 'Unmetered power' and 'Unmetered energy' sensors: this channel minus all other circuits."
         }
       },
       "channel_names": {
@@ -149,6 +156,17 @@
           "dest_host": "Home Assistant IP address",
           "dest_port": "Home Assistant listen port"
         }
+      },
+      "merged_channels": {
+        "title": "240 V circuits of GEM {serial}",
+        "description": "Combine the two CT channels of a 240 V circuit into one set of sensors. Write each pair as `1+2` or `1+2=Dryer`, separated by commas. Power and energy are the sum of both legs, the current is their average. Leave empty to remove all pairs.",
+        "data": {
+          "merged_channels": "Channel pairs"
+        }
+      },
+      "rescan_channels": {
+        "title": "Re-scan channels of GEM {serial}",
+        "description": "Forgets the channel selection and exposes only channels that have shown real power. Entities of other channels are removed from the registry. Names you gave to channels are kept."
       }
     },
     "error": {
@@ -156,7 +174,9 @@
       "cannot_communicate": "The device did not answer like a GEM.",
       "wrong_device": "That address belongs to a different GEM.",
       "command_failed": "The GEM did not accept the command.",
-      "invalid_per_pulse": "Units per pulse must be greater than zero."
+      "invalid_per_pulse": "Units per pulse must be greater than zero.",
+      "invalid_merged": "Use pairs like 1+2 or 1+2=Dryer with two different, existing channels.",
+      "overlapping_channels": "A channel can only be part of one pair."
     },
     "abort": {
       "not_loaded": "The integration is not running. Wait until it has loaded and try again.",
@@ -182,6 +202,16 @@
         "water": "Water",
         "gas": "Gas"
       }
+    }
+  },
+  "issues": {
+    "dashbox_no_control_host": {
+      "title": "No command address for GEM {serial}",
+      "description": "GEM {serial} reports through {name}, which cannot pass commands on. Without the GEM's own IP address the number of channels, net-metering flags and CT settings are unknown, and unused channels cannot be told apart from real ones as reliably. Open the integration options, choose the GEM, then 'Address used to send commands'."
+    },
+    "settings_unreadable": {
+      "title": "Cannot read the settings of GEM {serial}",
+      "description": "Home Assistant could not read the settings of GEM {serial} (via {name}). Check that the GEM accepts connections on TCP port 8000 from Home Assistant and that no other program has all of its connections in use."
     }
   }
 }

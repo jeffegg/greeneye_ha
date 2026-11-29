@@ -15,22 +15,26 @@ def make_packet(
     voltage: float = 120.5,
     absolute: dict[int, int] | None = None,
     polarized: dict[int, int] | None = None,
+    currents: dict[int, float] | None = None,
     pulses: list[int] | None = None,
     temps: list[float | None] | None = None,
 ) -> Packet:
     """Build a BIN48-NET-TIME packet; channel numbers in the dicts are 1-based."""
     abs_ws = [0] * 48
     pol_ws = [0] * 48
+    amps = [0.0] * 48
     for ch, value in (absolute or {}).items():
         abs_ws[ch - 1] = value
     for ch, value in (polarized or {}).items():
         pol_ws[ch - 1] = value
+    for ch, value in (currents or {}).items():
+        amps[ch - 1] = value
     return Packet(
         packet_format=BIN48_NET_TIME,
         voltage=voltage,
         absolute_watt_seconds=abs_ws,
         polarized_watt_seconds=pol_ws,
-        currents=[0.0] * 48,
+        currents=amps,
         device_id=device_id,
         serial_number=serial,
         seconds=seconds,
