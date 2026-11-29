@@ -1,0 +1,14 @@
+{
+  "domain": "brultech_gem",
+  "name": "Brultech GreenEye Monitor (GEM) / DashBox",
+  "codeowners": ["@jeffegg"],
+  "config_flow": true,
+  "dependencies": ["network"],
+  "documentation": "https://github.com/jeffegg/greeneye_ha",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/jeffegg/greeneye_ha/issues",
+  "loggers": ["siobrultech_protocols", "custom_components.brultech_gem"],
+  "requirements": ["siobrultech-protocols==0.13"],
+  "version": "1.0.0"
+}

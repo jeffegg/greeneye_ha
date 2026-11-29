@@ -1,0 +1,187 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Brultech GreenEye Monitor / DashBox",
+        "description": "Choose the device and how Home Assistant should talk to it.\n\n**Connect**: Home Assistant opens the connection to the device (firewall: Home Assistant VLAN to device VLAN, TCP port 8000).\n**Listen**: the device sends its packets to a TCP port on Home Assistant (firewall: device VLAN to Home Assistant VLAN).",
+        "data": {
+          "device_type": "Device",
+          "connection_mode": "Connection mode"
+        }
+      },
+      "device": {
+        "title": "Device address",
+        "description": "In connect mode enter the address and TCP port of the device (GEM default 8000). In listen mode enter the device's own IP address (only this address is accepted) and the TCP port Home Assistant will listen on.",
+        "data": {
+          "host": "Device IP address or host name",
+          "port": "TCP port",
+          "control_port": "GEM command port"
+        },
+        "data_description": {
+          "port": "Connect mode: port on the device. Listen mode: port opened on Home Assistant.",
+          "control_port": "Port on the GEM used to send commands (default 8000)."
+        }
+      },
+      "reconfigure": {
+        "title": "Change device address",
+        "data": {
+          "host": "Device IP address or host name",
+          "port": "TCP port",
+          "control_port": "GEM command port"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the device. Check the address and the firewall between the VLANs.",
+      "cannot_communicate": "The device accepted the connection but did not answer like a GEM.",
+      "invalid_host": "The host name or address cannot be resolved.",
+      "port_in_use": "This TCP port is already in use on the Home Assistant host."
+    },
+    "abort": {
+      "already_configured": "This device is already configured.",
+      "reconfigure_successful": "Device settings updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options",
+        "menu_options": {
+          "general": "General settings",
+          "monitor_select": "Configure a GEM (channels, pulse counters, temperatures, CTs)",
+          "packet_destination": "Point a GEM at this Home Assistant"
+        }
+      },
+      "general": {
+        "title": "General settings",
+        "data": {
+          "poll_interval": "Poll interval (seconds)",
+          "temperature_unit": "Temperature unit",
+          "ignored_serials": "Ignored GEM serial numbers"
+        },
+        "data_description": {
+          "poll_interval": "Ask the GEM for a packet after this many seconds of silence (connect mode with a GEM only). 0 disables it.",
+          "temperature_unit": "Auto uses the unit configured in the GEM, which is only known when commands can be sent.",
+          "ignored_serials": "Separate with spaces. Useful when a GEM is reachable through several entries."
+        }
+      },
+      "monitor_select": {
+        "title": "Select GEM",
+        "data": {
+          "monitor": "GEM"
+        }
+      },
+      "monitor_menu": {
+        "title": "GEM {serial}",
+        "menu_options": {
+          "channels": "Channels",
+          "pulses": "Pulse counters",
+          "temperatures": "Temperature sensors",
+          "control_host": "Address used to send commands",
+          "ct_settings": "CT type and range"
+        }
+      },
+      "channels": {
+        "title": "Channels of GEM {serial}",
+        "data": {
+          "channels": "Channels to create"
+        }
+      },
+      "channel_names": {
+        "title": "Channel names of GEM {serial}",
+        "description": "Leave a name empty to use the default."
+      },
+      "temperatures": {
+        "title": "Temperature sensors of GEM {serial}",
+        "data": {
+          "temperatures": "Sensors to create"
+        }
+      },
+      "temperature_names": {
+        "title": "Temperature names of GEM {serial}",
+        "description": "Leave a name empty to use the default."
+      },
+      "pulses": {
+        "title": "Pulse counters of GEM {serial}",
+        "data": {
+          "pulses": "Counters to create"
+        }
+      },
+      "pulse": {
+        "title": "Pulse counter {number} of GEM {serial}",
+        "data": {
+          "name": "Name",
+          "unit": "Unit",
+          "per_pulse": "Units per pulse",
+          "time_unit": "Rate time unit",
+          "device_class": "Device class"
+        },
+        "data_description": {
+          "device_class": "Water or gas requires a matching unit (for example gal, L, m³ or ft³)."
+        }
+      },
+      "control_host": {
+        "title": "Command address for GEM {serial}",
+        "description": "A DashBox does not accept commands. Enter the IP address of the GEM itself (TCP port 8000) to read and change its settings from Home Assistant. Leave empty to disable control.",
+        "data": {
+          "control_host": "GEM IP address"
+        }
+      },
+      "ct_settings": {
+        "title": "CT settings of GEM {serial}",
+        "data": {
+          "channel": "Channel"
+        }
+      },
+      "ct_values": {
+        "title": "Channel {channel} of GEM {serial}",
+        "description": "Raw CT type (0-255) and range (0-15) as defined in the GEM manual. Wrong values give wrong readings.",
+        "data": {
+          "ct_type": "CT type",
+          "ct_range": "CT range"
+        }
+      },
+      "packet_destination": {
+        "title": "Packet destination",
+        "description": "Configures the GEM to send packets to Home Assistant (use with listen mode). The GEM web interface is used and this takes about 20 seconds. The GEM must be reachable on TCP port 8000.",
+        "data": {
+          "gem_host": "GEM IP address",
+          "dest_host": "Home Assistant IP address",
+          "dest_port": "Home Assistant listen port"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the device.",
+      "cannot_communicate": "The device did not answer like a GEM.",
+      "wrong_device": "That address belongs to a different GEM.",
+      "command_failed": "The GEM did not accept the command.",
+      "invalid_per_pulse": "Units per pulse must be greater than zero."
+    },
+    "abort": {
+      "not_loaded": "The integration is not running. Wait until it has loaded and try again.",
+      "no_monitors": "No GEM has reported yet. Wait for the first packet and try again."
+    }
+  },
+  "selector": {
+    "device_type": {
+      "options": {
+        "gem": "GreenEye Monitor (GEM)",
+        "dashbox": "DashBox"
+      }
+    },
+    "connection_mode": {
+      "options": {
+        "connect": "Connect: Home Assistant connects to the device",
+        "listen": "Listen: the device sends to Home Assistant"
+      }
+    },
+    "pulse_device_class": {
+      "options": {
+        "none": "None",
+        "water": "Water",
+        "gas": "Gas"
+      }
+    }
+  }
+}
