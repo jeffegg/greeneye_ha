@@ -38,12 +38,31 @@ def test_power_energy_and_pulses() -> None:
 def test_net_metering_production() -> None:
     mon = GemMonitor(1)
     mon.update_from_packet(make_packet(seconds=0, absolute={2: 0}, polarized={2: 0}), T0)
+    mon.channels[1].net_metering = True
     # produced 1000 Ws and consumed 0 in 10 s: absolute counts both directions
     mon.update_from_packet(
         make_packet(seconds=10, absolute={2: 1000}, polarized={2: 1000}), T0 + timedelta(seconds=10)
     )
     assert mon.channels[1].watts == -100
     assert mon.channels[1].kwh == -1000 / 3_600_000
+
+
+def test_polarized_ignored_without_net_metering() -> None:
+    mon = GemMonitor(1)
+    mon.update_from_packet(make_packet(seconds=0, absolute={2: 0}, polarized={2: 123}), T0)
+    mon.update_from_packet(
+        make_packet(seconds=10, absolute={2: 1000}, polarized={2: 9_999_999}), T0 + timedelta(seconds=10)
+    )
+    assert mon.channels[1].watts == 100
+    assert mon.channels[1].kwh == 1000 / 3_600_000
+
+
+def test_missing_temperature_probes_are_ignored() -> None:
+    mon = GemMonitor(1)
+    pkt = make_packet(seconds=0, absolute={1: 1})
+    pkt.temperatures = [59.9, -29235.1, None, -28536.7, 70.0, 0.0, 0.0, 0.0]
+    mon.update_from_packet(pkt, T0)
+    assert [t.value for t in mon.temperatures[:5]] == [59.9, None, None, None, 70.0]
 
 
 def test_counter_reset_does_not_spike() -> None:

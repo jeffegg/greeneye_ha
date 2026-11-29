@@ -149,15 +149,16 @@ async def test_connect_mode_gem_receives_packets_and_settings(env: Env) -> None:
         await wait_for(lambda: gem.clients)  # HA initiated the connection
         await gem.push(absolute={1: 3_600_000})
         await wait_for(lambda: SERIAL in hub.monitors)
-        assert hub.signal_new_monitor in env.signals
         assert hub.connected
 
         await gem.push(absolute={1: 3_600_000 + 100_000})  # 100000 Ws in 10 s
         await wait_for(lambda: hub.monitors[SERIAL].channels[0].watts is not None)
         assert hub.monitors[SERIAL].channels[0].watts == 10_000
 
-        # commands over the same connection, settings read automatically on discovery
+        # commands over the same connection, settings read automatically on discovery,
+        # and entities are only announced once the settings are known
         await wait_for(lambda: hub.monitors[SERIAL].settings is not None, timeout=15)
+        await wait_for(lambda: hub.signal_new_monitor in env.signals)
         assert hub.monitors[SERIAL].settings.packet_send_interval == 10
         assert any("RQSALL" in c for c in gem.commands)
     finally:

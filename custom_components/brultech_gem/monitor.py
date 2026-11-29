@@ -19,6 +19,7 @@ _SECONDS_MOD = 1 << 24  # 3 byte counter
 _PULSE_MOD = 1 << 24  # 3 byte counter
 _WATT_SECONDS_MOD = 1 << 40  # 5 byte counter
 _WS_PER_KWH = 1000 * 3600
+_MIN_TEMPERATURE = -100.0  # below this a reading is a missing probe in either unit
 
 
 def _delta(cur: int, prev: int, modulus: int) -> int:
@@ -53,7 +54,8 @@ class ChannelData:
         """Net energy: consumed minus produced."""
         if self.absolute_ws is None:
             return None
-        produced = self.polarized_ws or 0
+        # Polarized counters are only meaningful on net-metering channels.
+        produced = (self.polarized_ws or 0) if self.net_metering else 0
         consumed = self.absolute_ws - produced
         return (consumed - produced) / _WS_PER_KWH
 
@@ -169,7 +171,9 @@ class GemMonitor:
                 d_abs = _delta(new_abs, channel.absolute_ws, _WATT_SECONDS_MOD)
                 d_pol = (
                     _delta(new_pol, channel.polarized_ws, _WATT_SECONDS_MOD)
-                    if new_pol is not None and channel.polarized_ws is not None
+                    if channel.net_metering
+                    and new_pol is not None
+                    and channel.polarized_ws is not None
                     else 0
                 )
                 consumed = d_abs - d_pol
@@ -188,7 +192,9 @@ class GemMonitor:
 
         for idx, temp in enumerate(self.temperatures):
             if idx < len(packet.temperatures):
-                temp.value = packet.temperatures[idx]
+                value = packet.temperatures[idx]
+                # Unconnected probes report garbage far below any real reading.
+                temp.value = value if value is not None and value > _MIN_TEMPERATURE else None
 
         self.voltage = packet.voltage
         self.seconds = packet.seconds

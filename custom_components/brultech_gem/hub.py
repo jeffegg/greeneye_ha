@@ -289,11 +289,16 @@ class GemHub:
             self._api_protocols[serial] = protocol
 
         if is_new:
-            async_dispatcher_send(self.hass, self.signal_new_monitor, monitor)
-            if self.control_endpoint(serial) is not None:
-                self._spawn(self.async_refresh_settings(monitor), f"{DOMAIN} {serial} settings")
+            self._spawn(self._async_announce(monitor), f"{DOMAIN} {serial} announce")
         else:
             async_dispatcher_send(self.hass, self.signal_update(serial))
+        self._notify_hub()
+
+    async def _async_announce(self, monitor: GemMonitor) -> None:
+        """Publish a new monitor, once its settings (channel count etc.) are known."""
+        if self.control_endpoint(monitor.serial) is not None:
+            await self.async_refresh_settings(monitor)
+        async_dispatcher_send(self.hass, self.signal_new_monitor, monitor)
         self._notify_hub()
 
     @callback
