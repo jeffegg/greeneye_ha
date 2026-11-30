@@ -91,6 +91,53 @@ async def test_general_step() -> None:
     assert done["data"]["ignored_serials"] == ["1", "2"]
 
 
+async def test_general_step_extra_options(monkeypatch) -> None:
+    flow, entry, _ = make_flow()
+    enabled: list[bool] = []
+    monkeypatch.setattr(flow, "_enable_optional_entities", lambda: enabled.append(True))
+    base = {"poll_interval": 20, "temperature_unit": "auto", "ignored_serials": ""}
+
+    bad = await flow.async_step_general({**base, "reconnect_min": 60, "reconnect_max": 5})
+    assert bad["errors"] == {"reconnect_max": "invalid_reconnect"}
+    bad = await flow.async_step_general(
+        {**base, "reconnect_min": 5, "reconnect_max": 60, "allowed_networks": "nope"}
+    )
+    assert bad["errors"] == {"allowed_networks": "invalid_networks"}
+
+    done = await flow.async_step_general(
+        {
+            **base,
+            "reconnect_min": 5,
+            "reconnect_max": 60,
+            "allowed_networks": "10.230.0.0/24",
+            "extra_sensors": True,
+        }
+    )
+    assert done["type"] == "create_entry"
+    assert done["data"]["extra_sensors"] is True
+    assert done["data"]["reconnect_min"] == 5
+    assert done["data"]["allowed_networks"] == "10.230.0.0/24"
+    assert enabled == [True]
+
+
+async def test_alerts_step() -> None:
+    flow, *_ = make_flow()
+    await flow.async_step_monitor_select({"monitor": str(SERIAL)})
+    serializable(await flow.async_step_alerts())
+    base = {"running_watts": 20, "voltage_min": 110, "voltage_max": 130}
+
+    bad = await flow.async_step_alerts({**base, "max_amps": "x", "max_watts": ""})
+    assert bad["errors"] == {"base": "invalid_limits"}
+    bad = await flow.async_step_alerts({**base, "voltage_min": 140, "max_amps": "", "max_watts": ""})
+    assert bad["errors"] == {"base": "invalid_voltage_range"}
+
+    done = await flow.async_step_alerts({**base, "max_amps": "3=20", "max_watts": "3=2500, 4=100"})
+    saved = done["data"]["monitors"][str(SERIAL)]
+    assert saved["max_amps"] == {"3": 20.0}
+    assert saved["max_watts"] == {"3": 2500.0, "4": 100.0}
+    assert saved["running_watts"] == 20
+
+
 async def test_channels_and_names() -> None:
     flow, *_ = make_flow()
     select = await flow.async_step_monitor_select()
@@ -101,6 +148,7 @@ async def test_channels_and_names() -> None:
         "channels",
         "merged_channels",
         "rescan_channels",
+        "alerts",
         "pulses",
         "temperatures",
         "ct_settings",

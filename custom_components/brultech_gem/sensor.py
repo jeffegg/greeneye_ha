@@ -10,18 +10,21 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import (
     PERCENTAGE,
+    EntityCategory,
     UnitOfApparentPower,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
     UnitOfEnergy,
     UnitOfPower,
     UnitOfTemperature,
+    UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
+    CONF_EXTRA_SENSORS,
     CONF_PULSE_NAME,
     CONF_PULSE_PER_PULSE,
     CONF_PULSE_TIME_UNIT,
@@ -48,6 +51,11 @@ from .settings import (
 Source = ChannelData | MergedChannel
 
 
+def extra_enabled(hub: GemHub) -> bool:
+    """True when the optional sensors should be enabled when they are created."""
+    return bool(hub.entry.options.get(CONF_EXTRA_SENSORS))
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: GemConfigEntry,
@@ -59,7 +67,13 @@ async def async_setup_entry(
     @callback
     def add_monitor(monitor: GemMonitor) -> None:
         options = hub.monitor_options(monitor.serial)
-        entities: list[SensorEntity] = [GemVoltageSensor(hub, monitor)]
+        entities: list[SensorEntity] = [
+            GemVoltageSensor(hub, monitor),
+            GemLastPacketSensor(hub, monitor),
+            GemPacketsSensor(hub, monitor),
+            GemPacketIntervalSensor(hub, monitor),
+            GemRejectedSensor(hub, monitor),
+        ]
 
         factory = _ChannelEntityFactory(hub, monitor, async_add_entities)
         entities += factory.build()
@@ -145,6 +159,8 @@ class _ChannelEntityFactory:
                 GemPowerFactorSensor(hub, monitor, numbers, name),
             ]
         if len(numbers) == 2:  # one sensor set per leg of a 240 V circuit
+            if has_current:
+                entities.append(GemImbalanceSensor(hub, monitor, numbers, name))
             for leg in (1, 2):
                 entities.append(GemPowerSensor(hub, monitor, numbers, name, leg=leg))
                 if has_current:
@@ -300,6 +316,7 @@ class GemApparentPowerSensor(_SourceSensor):
 
     def __init__(self, hub, monitor, numbers, name) -> None:
         super().__init__(hub, monitor, numbers, name, "apparent_power", "apparent power")
+        self._attr_entity_registry_enabled_default = extra_enabled(hub)
 
     @property
     def native_value(self) -> float | None:
@@ -318,12 +335,108 @@ class GemPowerFactorSensor(_SourceSensor):
 
     def __init__(self, hub, monitor, numbers, name) -> None:
         super().__init__(hub, monitor, numbers, name, "power_factor", "power factor")
+        self._attr_entity_registry_enabled_default = extra_enabled(hub)
 
     @property
     def native_value(self) -> float | None:
         source = self.source
         factor = source.power_factor if source else None
         return None if factor is None else factor * 100
+
+
+class GemImbalanceSensor(_SourceSensor):
+    """Difference between the currents of the two legs of a merged 240 V circuit."""
+
+    _attr_device_class = SensorDeviceClass.CURRENT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
+    _attr_suggested_display_precision = 2
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, hub, monitor, numbers, name) -> None:
+        super().__init__(hub, monitor, numbers, name, "imbalance", "leg imbalance")
+        self._attr_entity_registry_enabled_default = extra_enabled(hub)
+
+    @property
+    def native_value(self) -> float | None:
+        source = self.source
+        if not isinstance(source, MergedChannel):
+            return None
+        first, second = (leg.amps for leg in source.legs)
+        if first is None or second is None:
+            return None
+        return abs(first - second)
+
+
+class GemLastPacketSensor(GemEntity, SensorEntity):
+    """When the last packet arrived (stays available while the GEM is silent)."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_name = "Last packet"
+
+    def __init__(self, hub: GemHub, monitor: GemMonitor) -> None:
+        super().__init__(hub, monitor, "last_packet")
+
+    @property
+    def available(self) -> bool:
+        return self.monitor.last_seen is not None
+
+    @property
+    def native_value(self):
+        return self.monitor.last_seen
+
+
+class GemPacketsSensor(GemEntity, SensorEntity):
+    """Number of packets received since Home Assistant started."""
+
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_name = "Packets received"
+
+    def __init__(self, hub: GemHub, monitor: GemMonitor) -> None:
+        super().__init__(hub, monitor, "packets")
+        self._attr_entity_registry_enabled_default = extra_enabled(hub)
+
+    @property
+    def native_value(self) -> int:
+        return self.monitor.packets
+
+
+class GemPacketIntervalSensor(GemEntity, SensorEntity):
+    """Measured time between packets."""
+
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_suggested_display_precision = 1
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_name = "Measured packet interval"
+
+    def __init__(self, hub: GemHub, monitor: GemMonitor) -> None:
+        super().__init__(hub, monitor, "measured_interval")
+        self._attr_entity_registry_enabled_default = extra_enabled(hub)
+
+    @property
+    def native_value(self) -> float | None:
+        return self.monitor.packet_interval
+
+
+class GemRejectedSensor(GemEntity, SensorEntity):
+    """Counter readings held back because they were implausible."""
+
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_name = "Rejected readings"
+
+    def __init__(self, hub: GemHub, monitor: GemMonitor) -> None:
+        super().__init__(hub, monitor, "rejected_readings")
+
+    @property
+    def native_value(self) -> int:
+        return self.monitor.rejected_samples
 
 
 class _UnmeteredBase(GemEntity):

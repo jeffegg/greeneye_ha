@@ -57,12 +57,20 @@
         "data": {
           "poll_interval": "Poll interval (seconds)",
           "temperature_unit": "Temperature unit",
-          "ignored_serials": "Ignored GEM serial numbers"
+          "ignored_serials": "Ignored GEM serial numbers",
+          "extra_sensors": "Enable optional sensors",
+          "reconnect_min": "First reconnect delay (seconds)",
+          "reconnect_max": "Longest reconnect delay (seconds)",
+          "allowed_networks": "Additional allowed source networks"
         },
         "data_description": {
           "poll_interval": "Ask the GEM for a packet after this many seconds of silence (connect mode with a GEM only). 0 disables it.",
           "temperature_unit": "Auto uses the unit configured in the GEM, which is only known when commands can be sent.",
-          "ignored_serials": "Separate with spaces. Useful when a GEM is reachable through several entries."
+          "ignored_serials": "Separate with spaces. Useful when a GEM is reachable through several entries.",
+          "extra_sensors": "Enables apparent power, power factor, leg imbalance, packet statistics and the CT type and range entities. Turning it on enables entities that were disabled by the integration.",
+          "reconnect_min": "Wait this long after a lost connection before trying again; the delay doubles up to the longest value.",
+          "reconnect_max": "Upper limit of the delay between reconnect attempts.",
+          "allowed_networks": "Listen mode only. Also accept connections from these networks or addresses, for example 10.230.0.0/24. Separate with commas or spaces."
         }
       },
       "monitor_select": {
@@ -80,7 +88,8 @@
           "control_host": "Address used to send commands",
           "ct_settings": "CT type and range",
           "merged_channels": "Merge channels for 240 V circuits",
-          "rescan_channels": "Re-scan channels (hide unused ones)"
+          "rescan_channels": "Re-scan channels (hide unused ones)",
+          "alerts": "Alerts (running, over-current, over-power, voltage)"
         }
       },
       "channels": {
@@ -167,6 +176,17 @@
       "rescan_channels": {
         "title": "Re-scan channels of GEM {serial}",
         "description": "Forgets the channel selection and exposes only channels that have shown real power. Entities of other channels are removed from the registry. Names you gave to channels are kept."
+      },
+      "alerts": {
+        "title": "Alerts of GEM {serial}",
+        "description": "Thresholds for the binary sensors. Limits are written as `channel=value`, separated by commas, for example `3=20, 5=32`. Channels of a merged pair use the first channel number. Leave empty for no limit.",
+        "data": {
+          "running_watts": "Running above (W)",
+          "voltage_min": "Lowest normal voltage (V)",
+          "voltage_max": "Highest normal voltage (V)",
+          "max_amps": "Over-current limits (A)",
+          "max_watts": "Over-power limits (W)"
+        }
       }
     },
     "error": {
@@ -176,7 +196,11 @@
       "command_failed": "The GEM did not accept the command.",
       "invalid_per_pulse": "Units per pulse must be greater than zero.",
       "invalid_merged": "Use pairs like 1+2 or 1+2=Dryer with two different, existing channels.",
-      "overlapping_channels": "A channel can only be part of one pair."
+      "overlapping_channels": "A channel can only be part of one pair.",
+      "invalid_networks": "Use addresses or networks like 10.230.0.0/24, separated by commas.",
+      "invalid_reconnect": "The longest delay must not be shorter than the first one.",
+      "invalid_limits": "Use channel=value pairs like 3=20, 5=32.5 with channels 1-48 and positive values.",
+      "invalid_voltage_range": "The lowest voltage must be lower than the highest."
     },
     "abort": {
       "not_loaded": "The integration is not running. Wait until it has loaded and try again.",

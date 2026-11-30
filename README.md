@@ -59,6 +59,18 @@ real activity:
 | Current | on | amps measured by the GEM |
 | Apparent power | off | current x line voltage (VA) |
 | Power factor | off | real / apparent power, in % |
+| Leg imbalance | off | merged 240 V pairs only: difference between the two leg currents |
+
+Optional entities (marked off above, plus *Packets received*, *Measured packet interval* and the
+CT type / range numbers) can be turned on all at once with *General > Enable optional sensors*.
+
+Diagnostic entities per GEM: *Last packet* (timestamp, stays available while the GEM is silent),
+*Online* (off when the GEM stops sending), *Rejected readings* (counter values held back as
+implausible), *Voltage out of range*, and per hub the *Connection* sensor.
+
+Binary sensors per channel or merged pair: *running* (power above a threshold, off by default
+unless optional sensors are enabled), plus *over current* and *over power* once you give that
+channel a limit (see *Alerts*).
 
 The link itself has a diagnostic *Connection* sensor. Unused CT inputs report junk counters but
 never power, so a channel is only created once it has shown real power. Use *Configure a GEM >
@@ -68,6 +80,21 @@ that do not qualify) or pick channels yourself under *Channels*.
 Energy is net energy (consumed minus produced) in kWh; power is calculated from the difference between
 packets, so it appears after the second packet. Entities become unavailable when no packet arrives
 for 5 packet intervals (at least 90 s).
+
+### Protection against corrupted counters
+
+A single corrupted counter value makes the Energy dashboard see a meter reset and add the whole
+counter (hundreds of MWh). A counter step that no circuit could produce (more than 1 MW sustained)
+or an unexplained backwards jump is therefore held back, counted in *Rejected readings*, and only
+accepted as a new baseline after three consecutive packets agree. Net-metering and CT settings read
+from the GEM are remembered across restarts, so energy values do not shift between start-up and
+the first successful settings read.
+
+### Alerts
+
+*Configure a GEM > Alerts* sets the running threshold (W), the normal voltage range and per-channel
+limits written as `channel=value`, for example `3=20, 5=32` for over-current (A) or over-power (W).
+For a merged pair use its first channel number.
 
 ## 240 V circuits (merged channels)
 
@@ -112,10 +139,24 @@ verified before it is saved.
 
 ## Options
 
-* *General*: poll interval, temperature unit (auto / C / F), ignored GEM serial numbers.
+* *General*: poll interval, temperature unit (auto / C / F), ignored GEM serial numbers, optional
+  sensors on/off, reconnect delays (connect mode) and extra allowed source networks (listen mode,
+  for example `10.230.0.0/24`, so a device with a changing address is still accepted).
 * *Configure a GEM*: choose channels and names, a whole-house channel, 240 V pairs, re-scan,
-  pulse counters (name, unit, units per pulse, rate time unit, water/gas device class) and
+  alerts, pulse counters (name, unit, units per pulse, rate time unit, water/gas device class) and
   temperature probes.
+
+## Blueprint
+
+`blueprints/automation/brultech_gem/gem_offline.yaml` notifies you when a GEM stops sending packets
+and when it is back. Copy it to `config/blueprints/automation/brultech_gem/`, or import it from
+its raw GitHub URL under *Settings > Automations > Blueprints*.
+
+## Cost, billing and solar
+
+Use Home Assistant's own tools on the *Energy consumed* sensors: the Energy dashboard for cost
+(grid, solar, individual devices), and `utility_meter` helpers for daily / monthly / billing-cycle
+totals. For solar, mark the net-metering channel's *Energy produced* sensor as solar production.
 
 ## Diagnostics and repairs
 

@@ -10,7 +10,7 @@ from homeassistant.helpers import device_registry as dr
 
 from .const import DEVICE_TYPE_DASHBOX
 from .entity import MANUFACTURER, hub_device_info
-from .hub import GemConfigEntry, GemHub
+from .hub import GemConfigEntry, GemHub, settings_store
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,3 +60,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: GemConfigEntry) -> bool
     if unloaded:
         await entry.runtime_data.async_stop()
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: GemConfigEntry) -> None:
+    """Forget the remembered settings of a removed entry."""
+    await settings_store(hass, entry.entry_id).async_remove()

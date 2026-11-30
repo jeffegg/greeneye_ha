@@ -23,6 +23,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import api
 from .const import (
+    CONF_ALLOWED_NETWORKS,
     CONF_CHANNEL_NAMES,
     CONF_CONNECTION_MODE,
     CONF_CONTROL_HOST,
@@ -31,8 +32,11 @@ from .const import (
     CONF_ENABLED_CHANNELS,
     CONF_ENABLED_PULSE,
     CONF_ENABLED_TEMPS,
+    CONF_EXTRA_SENSORS,
     CONF_IGNORED_SERIALS,
     CONF_MAIN_CHANNEL,
+    CONF_MAX_AMPS,
+    CONF_MAX_WATTS,
     CONF_MERGED,
     CONF_MONITORS,
     CONF_POLL_INTERVAL,
@@ -42,21 +46,31 @@ from .const import (
     CONF_PULSE_PER_PULSE,
     CONF_PULSE_TIME_UNIT,
     CONF_PULSE_UNIT,
+    CONF_RECONNECT_MAX,
+    CONF_RECONNECT_MIN,
+    CONF_RUNNING_WATTS,
     CONF_TEMP_NAMES,
     CONF_TEMPERATURE_UNIT,
+    CONF_VOLTAGE_MAX,
+    CONF_VOLTAGE_MIN,
     DEFAULT_DEVICE_PORT,
     DEFAULT_LISTEN_PORT,
     DEFAULT_POLL_INTERVAL,
+    DEFAULT_RUNNING_WATTS,
+    DEFAULT_VOLTAGE_MAX,
+    DEFAULT_VOLTAGE_MIN,
     DEVICE_TYPE_DASHBOX,
     DEVICE_TYPE_GEM,
     DOMAIN,
     MODE_CONNECT,
     MODE_LISTEN,
     NUM_PULSE_COUNTERS,
+    RECONNECT_MAX,
+    RECONNECT_MIN,
     TIME_UNITS,
 )
 from .hub import GemHub
-from .listener import resolve_ipv4
+from .listener import parse_networks, resolve_ipv4
 from .protocol import open_api_connection
 from .settings import (
     channel_name,
@@ -64,8 +78,10 @@ from .settings import (
     enabled_pulses,
     enabled_temps,
     exposed_channels,
+    format_limits,
     format_merged,
     main_channel,
+    parse_limits,
     parse_merged,
     pulse_options,
     temp_name,
@@ -319,36 +335,78 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
         )
 
     async def async_step_general(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Polling, temperature unit and ignored GEMs."""
+        """Polling, temperature unit, ignored GEMs, optional sensors and network options."""
         options = self._options()
+        errors: dict[str, str] = {}
         if user_input is not None:
-            options[CONF_POLL_INTERVAL] = user_input[CONF_POLL_INTERVAL]
-            unit = user_input[CONF_TEMPERATURE_UNIT]
-            if unit == "auto":
-                options.pop(CONF_TEMPERATURE_UNIT, None)
-            else:
-                options[CONF_TEMPERATURE_UNIT] = unit
-            ignored = [s for s in user_input.get(CONF_IGNORED_SERIALS, "").replace(",", " ").split() if s.isdigit()]
-            options[CONF_IGNORED_SERIALS] = ignored
-            return self.async_create_entry(data=options)
+            networks = user_input.get(CONF_ALLOWED_NETWORKS, "").strip()
+            if networks:
+                try:
+                    parse_networks(networks)
+                except ValueError:
+                    errors[CONF_ALLOWED_NETWORKS] = "invalid_networks"
+            reconnect_min = user_input.get(CONF_RECONNECT_MIN, RECONNECT_MIN)
+            reconnect_max = user_input.get(CONF_RECONNECT_MAX, RECONNECT_MAX)
+            if reconnect_min > reconnect_max:
+                errors[CONF_RECONNECT_MAX] = "invalid_reconnect"
+            if not errors:
+                options[CONF_POLL_INTERVAL] = user_input[CONF_POLL_INTERVAL]
+                unit = user_input[CONF_TEMPERATURE_UNIT]
+                if unit == "auto":
+                    options.pop(CONF_TEMPERATURE_UNIT, None)
+                else:
+                    options[CONF_TEMPERATURE_UNIT] = unit
+                ignored = [s for s in user_input.get(CONF_IGNORED_SERIALS, "").replace(",", " ").split() if s.isdigit()]
+                options[CONF_IGNORED_SERIALS] = ignored
+                options[CONF_RECONNECT_MIN] = reconnect_min
+                options[CONF_RECONNECT_MAX] = reconnect_max
+                if networks:
+                    options[CONF_ALLOWED_NETWORKS] = networks
+                else:
+                    options.pop(CONF_ALLOWED_NETWORKS, None)
+                extra = bool(user_input.get(CONF_EXTRA_SENSORS))
+                if extra and not self.config_entry.options.get(CONF_EXTRA_SENSORS):
+                    self._enable_optional_entities()
+                options[CONF_EXTRA_SENSORS] = extra
+                return self.async_create_entry(data=options)
+        fields: dict[Any, Any] = {
+            vol.Required(
+                CONF_POLL_INTERVAL,
+                default=options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),
+            ): vol.All(vol.Coerce(int), vol.Range(min=0, max=600)),
+            vol.Required(
+                CONF_TEMPERATURE_UNIT, default=options.get(CONF_TEMPERATURE_UNIT, "auto")
+            ): _dropdown(["auto", "C", "F"]),
+            vol.Optional(
+                CONF_IGNORED_SERIALS,
+                default=" ".join(str(s) for s in options.get(CONF_IGNORED_SERIALS, [])),
+            ): _text(),
+            vol.Required(
+                CONF_EXTRA_SENSORS, default=bool(options.get(CONF_EXTRA_SENSORS, False))
+            ): selector.BooleanSelector(),
+            vol.Required(
+                CONF_RECONNECT_MIN, default=options.get(CONF_RECONNECT_MIN, RECONNECT_MIN)
+            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=3600)),
+            vol.Required(
+                CONF_RECONNECT_MAX, default=options.get(CONF_RECONNECT_MAX, RECONNECT_MAX)
+            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=3600)),
+        }
+        if self.config_entry.data.get(CONF_CONNECTION_MODE) == MODE_LISTEN:
+            fields[
+                vol.Optional(
+                    CONF_ALLOWED_NETWORKS, default=options.get(CONF_ALLOWED_NETWORKS, "")
+                )
+            ] = _text()
         return self.async_show_form(
-            step_id="general",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_POLL_INTERVAL,
-                        default=options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),
-                    ): vol.All(vol.Coerce(int), vol.Range(min=0, max=600)),
-                    vol.Required(
-                        CONF_TEMPERATURE_UNIT, default=options.get(CONF_TEMPERATURE_UNIT, "auto")
-                    ): _dropdown(["auto", "C", "F"]),
-                    vol.Optional(
-                        CONF_IGNORED_SERIALS,
-                        default=" ".join(str(s) for s in options.get(CONF_IGNORED_SERIALS, [])),
-                    ): _text(),
-                }
-            ),
+            step_id="general", data_schema=vol.Schema(fields), errors=errors
         )
+
+    def _enable_optional_entities(self) -> None:
+        """Turn on the entities the integration disabled by default."""
+        registry = er.async_get(self.hass)
+        for entity in er.async_entries_for_config_entry(registry, self.config_entry.entry_id):
+            if entity.disabled_by is er.RegistryEntryDisabler.INTEGRATION:
+                registry.async_update_entity(entity.entity_id, disabled_by=None)
 
     # -------------------------------------------------------------- monitors
 
@@ -385,7 +443,7 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
         """What to configure for the selected GEM."""
         hub = self._hub
         assert hub is not None and self._serial is not None
-        menu = ["channels", "merged_channels", "rescan_channels", "pulses", "temperatures"]
+        menu = ["channels", "merged_channels", "rescan_channels", "alerts", "pulses", "temperatures"]
         if hub.device_type == DEVICE_TYPE_DASHBOX:
             menu.append("control_host")
         if hub.control_endpoint(self._serial) is not None:
@@ -487,6 +545,60 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
         return self.async_show_form(
             step_id="merged_channels",
             data_schema=vol.Schema({vol.Optional(CONF_MERGED, default=text): _text()}),
+            errors=errors,
+            description_placeholders={"serial": str(self._serial)},
+        )
+
+    # ---- alerts
+
+    async def async_step_alerts(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Thresholds for the running / over-current / over-power / voltage sensors."""
+        opts = self._monitor_opts()
+        errors: dict[str, str] = {}
+        amps_text = format_limits(opts.get(CONF_MAX_AMPS))
+        watts_text = format_limits(opts.get(CONF_MAX_WATTS))
+        if user_input is not None:
+            amps_text = user_input.get(CONF_MAX_AMPS, "")
+            watts_text = user_input.get(CONF_MAX_WATTS, "")
+            try:
+                max_amps = parse_limits(amps_text)
+                max_watts = parse_limits(watts_text)
+            except ValueError:
+                errors["base"] = "invalid_limits"
+            if user_input[CONF_VOLTAGE_MIN] >= user_input[CONF_VOLTAGE_MAX]:
+                errors["base"] = "invalid_voltage_range"
+            if not errors:
+                options = self._save_monitor(
+                    **{
+                        CONF_RUNNING_WATTS: user_input[CONF_RUNNING_WATTS],
+                        CONF_VOLTAGE_MIN: user_input[CONF_VOLTAGE_MIN],
+                        CONF_VOLTAGE_MAX: user_input[CONF_VOLTAGE_MAX],
+                        CONF_MAX_AMPS: max_amps,
+                        CONF_MAX_WATTS: max_watts,
+                    }
+                )
+                return self.async_create_entry(data=options)
+        number = vol.All(vol.Coerce(float), vol.Range(min=0.1, max=100000))
+        return self.async_show_form(
+            step_id="alerts",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_RUNNING_WATTS,
+                        default=opts.get(CONF_RUNNING_WATTS, DEFAULT_RUNNING_WATTS),
+                    ): number,
+                    vol.Required(
+                        CONF_VOLTAGE_MIN, default=opts.get(CONF_VOLTAGE_MIN, DEFAULT_VOLTAGE_MIN)
+                    ): number,
+                    vol.Required(
+                        CONF_VOLTAGE_MAX, default=opts.get(CONF_VOLTAGE_MAX, DEFAULT_VOLTAGE_MAX)
+                    ): number,
+                    vol.Optional(CONF_MAX_AMPS, default=amps_text): _text(),
+                    vol.Optional(CONF_MAX_WATTS, default=watts_text): _text(),
+                }
+            ),
             errors=errors,
             description_placeholders={"serial": str(self._serial)},
         )

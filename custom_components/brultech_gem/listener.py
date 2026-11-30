@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import re
 import socket
 from typing import TYPE_CHECKING
 
@@ -26,6 +28,19 @@ async def resolve_ipv4(host: str) -> set[str]:
     return {info[4][0] for info in infos}
 
 
+def parse_networks(text: str) -> list[ipaddress.IPv4Network]:
+    """Parse "10.230.0.0/24, 10.230.1.5" into networks; raises ValueError when invalid."""
+    networks: list[ipaddress.IPv4Network] = []
+    for part in re.split(r"[,;\s]+", text.strip()):
+        if not part:
+            continue
+        network = ipaddress.ip_network(part, strict=False)
+        if not isinstance(network, ipaddress.IPv4Network):
+            raise ValueError("IPv4 only")
+        networks.append(network)
+    return networks
+
+
 class ListenServer:
     """One listening socket serving any number of config entries.
 
@@ -38,6 +53,7 @@ class ListenServer:
         self.port = port
         self._server: asyncio.Server | None = None
         self._hubs: dict[str, GemHub] = {}
+        self._networks: list[tuple[ipaddress.IPv4Network, GemHub]] = []
         self._protocols: set[GemProtocol] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._warned: set[str] = set()
@@ -53,21 +69,46 @@ class ListenServer:
     @property
     def is_empty(self) -> bool:
         """Return True if no entry uses this server."""
-        return not self._hubs
+        return not self._hubs and not self._networks
 
-    def register(self, hub: GemHub, addresses: set[str]) -> None:
-        """Route connections from the given addresses to a hub."""
+    def register(
+        self,
+        hub: GemHub,
+        addresses: set[str],
+        networks: list[ipaddress.IPv4Network] | None = None,
+    ) -> None:
+        """Route connections from the given addresses (and networks) to a hub."""
         for address in addresses:
             existing = self._hubs.get(address)
             if existing is not None and existing is not hub:
                 raise ValueError(f"{address} is already served on port {self.port}")
         for address in addresses:
             self._hubs[address] = hub
+        for network in networks or []:
+            for other, owner in self._networks:
+                if owner is not hub and other.overlaps(network):
+                    raise ValueError(f"{network} overlaps {other} on port {self.port}")
+            self._networks.append((network, hub))
 
     def unregister(self, hub: GemHub) -> None:
         """Stop routing to a hub."""
         for address in [a for a, h in self._hubs.items() if h is hub]:
             del self._hubs[address]
+        self._networks = [(n, h) for n, h in self._networks if h is not hub]
+
+    def route(self, address: str) -> GemHub | None:
+        """The hub serving a source address: an exact match first, then a network."""
+        hub = self._hubs.get(address)
+        if hub is not None:
+            return hub
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return None
+        for network, owner in self._networks:
+            if ip in network:
+                return owner
+        return None
 
     async def async_stop(self) -> None:
         """Close the socket and every open connection."""
@@ -101,7 +142,7 @@ class ListenServer:
             except TimeoutError:
                 return
             peer = protocol.peername
-            hub = self._hubs.get(peer[0]) if peer else None
+            hub = self.route(peer[0]) if peer else None
             if hub is None:
                 address = peer[0] if peer else "unknown"
                 if address not in self._warned:

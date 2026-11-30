@@ -9,6 +9,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import api
+from .const import CONF_EXTRA_SENSORS
 from .entity import GemEntity
 from .hub import GemConfigEntry, GemHub
 from .monitor import GemMonitor
@@ -85,6 +86,9 @@ class _CtNumber(GemEntity, NumberEntity):
         super().__init__(hub, monitor, f"ch{number}_{key}")
         self.number = number
         self._attr_name = f"{name} {suffix}"
+        self._attr_entity_registry_enabled_default = bool(
+            hub.entry.options.get(CONF_EXTRA_SENSORS)
+        )
 
     @property
     def available(self) -> bool:

@@ -22,7 +22,13 @@ from .const import (
     CONF_PULSE_PER_PULSE,
     CONF_PULSE_TIME_UNIT,
     CONF_PULSE_UNIT,
+    CONF_RUNNING_WATTS,
     CONF_TEMP_NAMES,
+    CONF_VOLTAGE_MAX,
+    CONF_VOLTAGE_MIN,
+    DEFAULT_RUNNING_WATTS,
+    DEFAULT_VOLTAGE_MAX,
+    DEFAULT_VOLTAGE_MIN,
 )
 from .monitor import GemMonitor
 
@@ -119,6 +125,17 @@ def exposed_channels(monitor: GemMonitor, options: dict[str, Any]) -> list[int]:
     return sorted(set(enabled_channels(monitor, options)) | merged)
 
 
+def channel_sources(monitor: GemMonitor, options: dict[str, Any]) -> list[tuple[tuple[int, ...], str]]:
+    """Merged pairs and single channels with their names, as entities are built per source."""
+    sources: list[tuple[tuple[int, ...], str]] = [
+        (spec.numbers, spec.name) for spec in merged_specs(monitor, options)
+    ]
+    sources += [
+        ((number,), channel_name(number, options)) for number in single_channels(monitor, options)
+    ]
+    return sources
+
+
 def main_channel(monitor: GemMonitor, options: dict[str, Any]) -> int | None:
     """The whole-house channel, if configured and present."""
     value = options.get(CONF_MAIN_CHANNEL)
@@ -142,6 +159,63 @@ def metered_sources(monitor: GemMonitor, options: dict[str, Any]) -> list[tuple[
 def channel_name(number: int, options: dict[str, Any]) -> str:
     """Display name of a channel."""
     return options.get(CONF_CHANNEL_NAMES, {}).get(str(number)) or f"Channel {number}"
+
+
+_LIMIT_RE = re.compile(r"^\s*(\d+)\s*=\s*(\d+(?:\.\d+)?)\s*$")
+
+
+def parse_limits(text: str) -> dict[str, float]:
+    """Parse "3=20, 5=32.5" into {"3": 20.0, "5": 32.5}; raises ValueError when invalid."""
+    result: dict[str, float] = {}
+    for part in re.split(r"[,;\n]", text):
+        if not part.strip():
+            continue
+        match = _LIMIT_RE.match(part)
+        if match is None:
+            raise ValueError("invalid_limits")
+        number, value = int(match.group(1)), float(match.group(2))
+        if not 1 <= number <= 48 or value <= 0:
+            raise ValueError("invalid_limits")
+        result[str(number)] = value
+    return result
+
+
+def format_limits(limits: dict[str, float] | None) -> str:
+    """Inverse of parse_limits for pre-filling the form."""
+    return ", ".join(
+        f"{number}={value:g}"
+        for number, value in sorted((limits or {}).items(), key=lambda item: int(item[0]))
+    )
+
+
+def channel_limits(options: dict[str, Any], key: str) -> dict[int, float]:
+    """Stored per-channel limits (amps or watts) as {channel number: limit}."""
+    result: dict[int, float] = {}
+    for number, value in (options.get(key) or {}).items():
+        try:
+            result[int(number)] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+def running_watts(options: dict[str, Any]) -> float:
+    """Power above which a circuit counts as running."""
+    try:
+        value = float(options.get(CONF_RUNNING_WATTS, DEFAULT_RUNNING_WATTS))
+    except (TypeError, ValueError):
+        return DEFAULT_RUNNING_WATTS
+    return value if value > 0 else DEFAULT_RUNNING_WATTS
+
+
+def voltage_range(options: dict[str, Any]) -> tuple[float, float]:
+    """Acceptable line voltage (low, high)."""
+    try:
+        low = float(options.get(CONF_VOLTAGE_MIN, DEFAULT_VOLTAGE_MIN))
+        high = float(options.get(CONF_VOLTAGE_MAX, DEFAULT_VOLTAGE_MAX))
+    except (TypeError, ValueError):
+        return DEFAULT_VOLTAGE_MIN, DEFAULT_VOLTAGE_MAX
+    return (low, high) if 0 < low < high else (DEFAULT_VOLTAGE_MIN, DEFAULT_VOLTAGE_MAX)
 
 
 def enabled_pulses(monitor: GemMonitor, options: dict[str, Any]) -> list[int]:

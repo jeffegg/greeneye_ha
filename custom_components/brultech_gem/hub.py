@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -24,9 +25,11 @@ from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 
 from . import api
 from .const import (
+    CONF_ALLOWED_NETWORKS,
     CONF_CONNECTION_MODE,
     CONF_CONTROL_HOST,
     CONF_CONTROL_PORT,
@@ -34,6 +37,8 @@ from .const import (
     CONF_IGNORED_SERIALS,
     CONF_MONITORS,
     CONF_POLL_INTERVAL,
+    CONF_RECONNECT_MAX,
+    CONF_RECONNECT_MIN,
     CONNECT_TIMEOUT,
     CONNECTION_IDLE_TIMEOUT,
     DEFAULT_DEVICE_PORT,
@@ -46,7 +51,7 @@ from .const import (
     RECONNECT_MIN,
     STALE_CHECK_INTERVAL,
 )
-from .listener import ListenServer, resolve_ipv4
+from .listener import ListenServer, parse_networks, resolve_ipv4
 from .monitor import GemMonitor
 from .protocol import CMD_REQUEST_PACKET, GemProtocol, open_api_connection
 
@@ -55,6 +60,13 @@ _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 _API_ERRORS = (OSError, TimeoutError, ValueError, EOFError, ProtocolStateException)
+
+_STORE_VERSION = 1
+
+
+def settings_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+    """Where the settings of the GEMs of one entry are remembered between runs."""
+    return Store(hass, _STORE_VERSION, f"{DOMAIN}.{entry_id}")
 
 
 class GemHub:
@@ -78,6 +90,8 @@ class GemHub:
         self._last_rx = time.monotonic()
         self._offline_logged = False
         self._issue_ids: set[str] = set()
+        self._store: Store[dict[str, Any]] | None = None
+        self._cache: dict[str, Any] = {}
 
         prefix = f"{DOMAIN}_{entry.entry_id}"
         self.signal_new_monitor = f"{prefix}_new_monitor"
@@ -108,6 +122,25 @@ class GemHub:
     def _ignored_serials(self) -> set[int]:
         return {int(s) for s in self.entry.options.get(CONF_IGNORED_SERIALS, []) if str(s).isdigit()}
 
+    def _allowed_networks(self) -> list[ipaddress.IPv4Network]:
+        """Extra source networks accepted in listen mode (invalid entries are skipped)."""
+        text = str(self.entry.options.get(CONF_ALLOWED_NETWORKS, "") or "")
+        try:
+            return parse_networks(text)
+        except ValueError:
+            _LOGGER.warning("Ignoring invalid allowed networks %r", text)
+            return []
+
+    def _reconnect_bounds(self) -> tuple[int, int]:
+        """Seconds to wait before the first and between later reconnect attempts."""
+        try:
+            low = int(self.entry.options.get(CONF_RECONNECT_MIN, RECONNECT_MIN))
+            high = int(self.entry.options.get(CONF_RECONNECT_MAX, RECONNECT_MAX))
+        except (TypeError, ValueError):
+            return RECONNECT_MIN, RECONNECT_MAX
+        low = max(1, low)
+        return low, max(low, high)
+
     def _spawn(self, coro: Awaitable[Any], name: str) -> asyncio.Task[Any]:
         task = self.entry.async_create_background_task(self.hass, coro, name)
         self._tasks.add(task)
@@ -118,6 +151,8 @@ class GemHub:
 
     async def async_start(self) -> None:
         """Begin receiving data."""
+        self._store = settings_store(self.hass, self.entry.entry_id)
+        self._cache = dict(await self._store.async_load() or {})
         if self.mode == MODE_LISTEN:
             await self._start_listening()
         else:
@@ -147,7 +182,7 @@ class GemHub:
                 ) from err
             servers[self.port] = server
         try:
-            server.register(self, addresses)
+            server.register(self, addresses, self._allowed_networks())
         except ValueError as err:
             if created:
                 await server.async_stop()
@@ -183,7 +218,8 @@ class GemHub:
 
     async def _connect_loop(self) -> None:
         loop = asyncio.get_running_loop()
-        delay = RECONNECT_MIN
+        reconnect_min, reconnect_max = self._reconnect_bounds()
+        delay = reconnect_min
         while True:
             queue: asyncio.Queue[PacketProtocolMessage] = asyncio.Queue()
             protocol = GemProtocol(queue)
@@ -201,10 +237,10 @@ class GemHub:
                 else:
                     _LOGGER.debug("Connect to %s:%s failed: %s", self.host, self.port, err)
                 await asyncio.sleep(delay)
-                delay = min(delay * 2, RECONNECT_MAX)
+                delay = min(delay * 2, reconnect_max)
                 continue
 
-            delay = RECONNECT_MIN
+            delay = reconnect_min
             if self._offline_logged:
                 self._offline_logged = False
                 _LOGGER.info("Connection to %s:%s restored", self.host, self.port)
@@ -220,7 +256,7 @@ class GemHub:
                     with contextlib.suppress(asyncio.CancelledError):
                         await poll_task
                 protocol.close()
-            await asyncio.sleep(RECONNECT_MIN)
+            await asyncio.sleep(reconnect_min)
 
     async def _poll_loop(self, protocol: GemProtocol) -> None:
         """Ask the GEM for a packet whenever it has been silent for a while."""
@@ -283,6 +319,8 @@ class GemHub:
         is_new = monitor is None
         if monitor is None:
             monitor = GemMonitor(serial)
+            if cached := self._cache.get(str(serial)):
+                monitor.apply_cached(cached)
             self.monitors[serial] = monitor
             _LOGGER.info("Discovered GEM %s (%s)", serial, packet.packet_format.name)
         monitor.update_from_packet(packet)
@@ -399,6 +437,9 @@ class GemHub:
             _LOGGER.debug("Could not read settings of GEM %s: %s", monitor.serial, err)
             self._set_issue("settings_unreadable", monitor.serial, True)
             return
+        if (snapshot := monitor.settings_snapshot()) is not None and self._store is not None:
+            self._cache[str(monitor.serial)] = snapshot
+            self._store.async_delay_save(lambda: dict(self._cache), 5)
         self._set_issue("settings_unreadable", monitor.serial, False)
         monitor.apply_settings(settings)
         async_dispatcher_send(self.hass, self.signal_update(monitor.serial))

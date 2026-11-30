@@ -32,6 +32,10 @@ CONF_POLL_INTERVAL: Final = "poll_interval"
 CONF_TEMPERATURE_UNIT: Final = "temperature_unit"
 CONF_IGNORED_SERIALS: Final = "ignored_serials"
 CONF_MONITORS: Final = "monitors"
+CONF_EXTRA_SENSORS: Final = "extra_sensors"  # enable the optional sensors by default
+CONF_ALLOWED_NETWORKS: Final = "allowed_networks"  # listen mode: extra source CIDRs
+CONF_RECONNECT_MIN: Final = "reconnect_min"
+CONF_RECONNECT_MAX: Final = "reconnect_max"
 
 # Per-monitor options (stored under options["monitors"][str(serial)])
 CONF_ENABLED_CHANNELS: Final = "enabled_channels"
@@ -43,6 +47,15 @@ CONF_TEMP_NAMES: Final = "temp_names"
 CONF_CONTROL_HOST: Final = "control_host"
 CONF_MERGED: Final = "merged_channels"  # [{"channels": [a, b], "name": "..."}]
 CONF_MAIN_CHANNEL: Final = "main_channel"  # whole-house channel number
+CONF_RUNNING_WATTS: Final = "running_watts"  # "running" binary sensors turn on above this
+CONF_MAX_AMPS: Final = "max_amps"  # {"3": 20.0}: over-current limit per channel
+CONF_MAX_WATTS: Final = "max_watts"  # {"3": 3000.0}: over-power limit per channel
+CONF_VOLTAGE_MIN: Final = "voltage_min"
+CONF_VOLTAGE_MAX: Final = "voltage_max"
+
+DEFAULT_RUNNING_WATTS: Final = 15.0
+DEFAULT_VOLTAGE_MIN: Final = 108.0
+DEFAULT_VOLTAGE_MAX: Final = 132.0
 
 # Pulse counter options
 CONF_PULSE_NAME: Final = "name"

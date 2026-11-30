@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from siobrultech_protocols.gem.packets import Packet, PacketFormatType
 
@@ -23,6 +24,24 @@ _MIN_TEMPERATURE = -100.0  # below this a reading is a missing probe in either u
 # Unused inputs read uninitialised memory; a real circuit never draws this much.
 _MAX_PLAUSIBLE_WATTS = 1_000_000
 _MIN_APPARENT_VA = 1.0
+# A counter step that looks wrong is held back until this many consecutive packets agree.
+_CONFIRM_SAMPLES = 3
+
+
+def _is_suspect(cur: int, prev: int, elapsed: int) -> bool:
+    """True if a counter step is not explained by real load, roll-over or a reset.
+
+    A step beyond what any circuit could draw in `elapsed` seconds, or a drop that
+    is not a roll-over and does not restart near zero, is a corrupted reading.
+    Passing one on makes the Energy dashboard see a counter reset and add the
+    whole counter value (hundreds of MWh) to the statistics.
+    """
+    limit = _MAX_PLAUSIBLE_WATTS * elapsed
+    if cur >= prev:
+        return cur - prev > limit
+    if prev >= _WATT_SECONDS_MOD * 0.9:
+        return _WATT_SECONDS_MOD - prev + cur > limit
+    return cur > limit
 
 
 def _delta(cur: int, prev: int, modulus: int) -> int:
@@ -56,6 +75,9 @@ class ChannelData:
     delta_net_ws: float | None = None
     # True once real power was measured: unused inputs only ever show junk.
     seen_active: bool = False
+    # A suspicious counter value waiting to be confirmed by the next packets.
+    pending_abs: int | None = None
+    pending_count: int = 0
 
     @property
     def _produced_ws(self) -> int:
@@ -213,6 +235,9 @@ class GemMonitor:
     available: bool = False
     packets: int = 0  # number of packets processed so far
     last_packet: Packet | None = None
+    rejected_samples: int = 0  # counter readings held back as implausible
+    # Settings remembered from an earlier run, used until the device can be asked again.
+    cached: dict[str, Any] | None = None
 
     def source(self, numbers: tuple[int, ...]) -> ChannelData | MergedChannel | None:
         """A single channel, or two channels merged into one 240 V circuit."""
@@ -230,6 +255,8 @@ class GemMonitor:
         """Number of channels physically present (when known) or in the packet."""
         if self.settings is not None and self.channels:
             return min(self.settings.num_channels, len(self.channels))
+        if self.cached and self.channels:
+            return min(int(self.cached.get("num_channels", len(self.channels))), len(self.channels))
         return len(self.channels)
 
     @property
@@ -248,14 +275,80 @@ class GemMonitor:
     def apply_settings(self, settings: GemSettings) -> None:
         """Merge settings read from the device."""
         self.settings = settings
+        self._apply_flags(settings.channel_net_metering, settings.ct_types, settings.ct_ranges)
+
+    def _apply_flags(
+        self, net_metering: list[bool], ct_types: list[int], ct_ranges: list[int]
+    ) -> None:
         for channel in self.channels:
             idx = channel.number - 1
-            if idx < len(settings.channel_net_metering):
-                channel.net_metering = settings.channel_net_metering[idx]
-            if idx < len(settings.ct_types):
-                channel.ct_type = settings.ct_types[idx]
-            if idx < len(settings.ct_ranges):
-                channel.ct_range = settings.ct_ranges[idx]
+            if idx < len(net_metering):
+                channel.net_metering = net_metering[idx]
+            if idx < len(ct_types):
+                channel.ct_type = ct_types[idx]
+            if idx < len(ct_ranges):
+                channel.ct_range = ct_ranges[idx]
+
+    def apply_cached(self, data: dict[str, Any]) -> None:
+        """Use settings remembered from an earlier run until fresh ones arrive.
+
+        Without them the net-metering flags are unknown at start-up and the energy
+        values would jump once the device has been asked.
+        """
+        self.cached = data
+        if self.settings is None:
+            self._apply_flags(
+                list(data.get("net_metering", [])),
+                list(data.get("ct_types", [])),
+                list(data.get("ct_ranges", [])),
+            )
+
+    def settings_snapshot(self) -> dict[str, Any] | None:
+        """What to remember about this GEM for the next start (None if not known)."""
+        if self.settings is None:
+            return None
+        return {
+            "num_channels": self.settings.num_channels,
+            "net_metering": list(self.settings.channel_net_metering),
+            "ct_types": list(self.settings.ct_types),
+            "ct_ranges": list(self.settings.ct_ranges),
+        }
+
+    def _judge(self, channel: ChannelData, new_abs: int, new_pol: int | None, elapsed: int) -> str:
+        """Classify new counter values: "ok", "hold" (ignore them) or "rebase".
+
+        Implausible values are held back until several consecutive packets agree
+        on them; only then are they taken as the new baseline (a real reset or a
+        replaced device).
+        """
+        assert channel.absolute_ws is not None
+        suspect = _is_suspect(new_abs, channel.absolute_ws, elapsed)
+        if (
+            not suspect
+            and channel.net_metering
+            and new_pol is not None
+            and channel.polarized_ws is not None
+        ):
+            suspect = _is_suspect(new_pol, channel.polarized_ws, elapsed)
+        if not suspect:
+            channel.pending_abs = None
+            channel.pending_count = 0
+            return "ok"
+        limit = _MAX_PLAUSIBLE_WATTS * elapsed
+        if (
+            channel.pending_abs is not None
+            and channel.pending_abs <= new_abs <= channel.pending_abs + limit
+        ):
+            channel.pending_count += 1
+        else:
+            channel.pending_abs = new_abs
+            channel.pending_count = 1
+        if channel.pending_count >= _CONFIRM_SAMPLES:
+            channel.pending_abs = None
+            channel.pending_count = 0
+            return "rebase"
+        self.rejected_samples += 1
+        return "hold"
 
     def update_from_packet(self, packet: Packet, now: datetime | None = None) -> None:
         """Merge a freshly parsed packet and derive power / rates."""
@@ -271,6 +364,8 @@ class GemMonitor:
             ]
             if self.settings:
                 self.apply_settings(self.settings)
+            elif self.cached:
+                self.apply_cached(self.cached)
 
         elapsed: int | None = None
         if self.seconds is not None:
@@ -289,7 +384,19 @@ class GemMonitor:
         for idx, channel in enumerate(self.channels):
             new_abs = packet.absolute_watt_seconds[idx]
             new_pol = packet.polarized_watt_seconds[idx] if packet.polarized_watt_seconds else None
-            if elapsed and channel.absolute_ws is not None:
+            have_baseline = bool(elapsed) and channel.absolute_ws is not None
+            verdict = "ok"
+            if have_baseline:
+                assert elapsed is not None
+                verdict = self._judge(channel, new_abs, new_pol, elapsed)
+            if verdict == "hold":
+                # Keep the last good counters; current and voltage are still fine.
+                channel.delta_net_ws = None
+                channel.amps = packet.currents[idx] if packet.currents else None
+                channel.voltage = packet.voltage
+                continue
+            if have_baseline and verdict == "ok":
+                assert elapsed is not None and channel.absolute_ws is not None
                 d_abs = _delta(new_abs, channel.absolute_ws, _WATT_SECONDS_MOD)
                 d_pol = (
                     _delta(new_pol, channel.polarized_ws, _WATT_SECONDS_MOD)
@@ -305,6 +412,8 @@ class GemMonitor:
                     channel.seen_active = True
             else:
                 channel.delta_net_ws = None
+                if verdict == "rebase":
+                    channel.watts = None
             channel.absolute_ws = new_abs
             channel.polarized_ws = new_pol
             channel.amps = packet.currents[idx] if packet.currents else None

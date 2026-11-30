@@ -1,0 +1,56 @@
+blueprint:
+  name: Brultech GEM - notify when a GEM goes offline
+  description: >
+    Sends a notification when a GreenEye Monitor stops sending packets for the
+    chosen time, and again when it is back. Uses the "Online" binary sensor of the GEM.
+  domain: automation
+  input:
+    online_sensor:
+      name: GEM online sensor
+      selector:
+        entity:
+          filter:
+            - integration: brultech_gem
+              domain: binary_sensor
+              device_class: connectivity
+    offline_for:
+      name: Offline for
+      default:
+        minutes: 5
+      selector:
+        duration:
+
+mode: restart
+
+trigger:
+  - platform: state
+    entity_id: !input online_sensor
+    to: "off"
+    for: !input offline_for
+    id: offline
+  - platform: state
+    entity_id: !input online_sensor
+    from: "off"
+    to: "on"
+    id: online
+
+action:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: offline
+        sequence:
+          - alias: Tell that the GEM is offline
+            action: notify.notify
+            data:
+              title: "GEM offline"
+              message: "{{ state_attr(trigger.entity_id, 'friendly_name') }} has stopped sending packets."
+      - conditions:
+          - condition: trigger
+            id: online
+        sequence:
+          - alias: Tell that the GEM is back
+            action: notify.notify
+            data:
+              title: "GEM back online"
+              message: "{{ state_attr(trigger.entity_id, 'friendly_name') }} is sending packets again."

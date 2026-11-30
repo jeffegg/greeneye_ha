@@ -174,7 +174,8 @@ async def test_entities_unavailable_when_monitor_stale(monkeypatch: pytest.Monke
     feed(hub)
     entities = await setup_platform(sensor, hub, monkeypatch)
     hub.monitors[SERIAL].available = False
-    assert not any(e.available for e in entities)
+    # The "last packet" diagnostic stays available to show when the GEM went silent.
+    assert not any(e.available for e in entities if not isinstance(e, sensor.GemLastPacketSensor))
 
 
 async def test_channel_sensor_set(monkeypatch: pytest.MonkeyPatch) -> None:
