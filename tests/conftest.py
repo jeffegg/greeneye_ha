@@ -26,8 +26,9 @@ if _local not in list(custom_components.__path__):
 @pytest.fixture(autouse=True)
 def issues(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
     """Replace the issue registry (needs a real hass) with a dict of active issues."""
-    from custom_components.brultech_gem import hub as hub_module
     from homeassistant.helpers import issue_registry as ir
+
+    from custom_components.brultech_gem import hub as hub_module
 
     active: dict[str, dict[str, Any]] = {}
 

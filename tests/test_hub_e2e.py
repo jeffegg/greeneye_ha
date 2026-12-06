@@ -7,11 +7,14 @@ exercised with a very small stand-in for ``hass`` and the config entry.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
+from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any
 
 import pytest
+
 from custom_components.brultech_gem import hub as hub_module
 from custom_components.brultech_gem.const import (
     CONF_CONNECTION_MODE,
@@ -212,7 +215,7 @@ async def test_listen_mode_accepts_configured_device_only(env: Env) -> None:
         await other.async_start()  # shares the same listen port
         assert env.hass.data[DOMAIN]["servers"][port] is hub._server is other._server
 
-        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        _reader, writer = await asyncio.open_connection("127.0.0.1", port)
         gem = FakeGem()
         writer.write(gem.packet(absolute={1: 5}))
         await writer.drain()
@@ -233,10 +236,9 @@ async def test_listen_mode_rejects_unknown_source(env: Env) -> None:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.write(FakeGem().packet(absolute={1: 5}))
         await writer.drain()
-        try:  # closed by the server (a reset on some platforms)
+        # Closed by the server (a reset on some platforms).
+        with contextlib.suppress(ConnectionResetError):
             assert await asyncio.wait_for(reader.read(10), 5) == b""
-        except ConnectionResetError:
-            pass
         assert not hub.monitors
         writer.close()
     finally:

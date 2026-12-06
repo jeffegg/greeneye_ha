@@ -6,7 +6,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
 from custom_components.brultech_gem import binary_sensor, button, number, select, sensor
+from custom_components.brultech_gem.api import parse_all_settings
 from custom_components.brultech_gem.const import (
     CONF_CONNECTION_MODE,
     CONF_DEVICE_TYPE,
@@ -17,7 +19,6 @@ from custom_components.brultech_gem.const import (
 from custom_components.brultech_gem.hub import GemHub
 
 from .helpers import make_packet, settings_response
-from custom_components.brultech_gem.api import parse_all_settings
 
 SERIAL = 1004567
 

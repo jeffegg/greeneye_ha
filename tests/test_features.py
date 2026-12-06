@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from custom_components.brultech_gem import binary_sensor, sensor
 from custom_components.brultech_gem.api import parse_all_settings
 from custom_components.brultech_gem.const import (

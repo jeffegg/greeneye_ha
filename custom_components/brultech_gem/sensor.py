@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
@@ -500,10 +502,8 @@ class GemUnmeteredEnergySensor(_UnmeteredBase, RestoreSensor):
         """Restore the accumulated total."""
         await super().async_added_to_hass()
         if (last := await self.async_get_last_sensor_data()) is not None:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 self._total_ws = float(last.native_value) * _WS_PER_KWH
-            except (TypeError, ValueError):
-                pass
 
     @callback
     def _handle_update(self) -> None:

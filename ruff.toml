@@ -1,0 +1,26 @@
+line-length = 125
+target-version = "py313"
+
+[lint]
+select = [
+    "B",   # bugbear
+    "C4",  # comprehensions
+    "E4",  # imports
+    "E7",  # statements
+    "E9",  # runtime errors
+    "F",   # pyflakes
+    "I",   # isort
+    "RUF", # ruff-specific
+    "SIM", # simplify
+    "UP",  # pyupgrade
+]
+# Mutable class attributes are the normal Home Assistant `_attr_*` entity pattern.
+ignore = ["RUF012"]
+
+[lint.isort]
+combine-as-imports = true
+section-order = ["future", "standard-library", "third-party", "homeassistant", "first-party", "local-folder"]
+
+[lint.isort.sections]
+homeassistant = ["homeassistant"]
+
