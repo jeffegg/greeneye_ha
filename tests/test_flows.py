@@ -7,6 +7,9 @@ from typing import Any
 
 import pytest
 import voluptuous_serialize
+
+from homeassistant.helpers import config_validation as cv
+
 from custom_components.brultech_gem.config_flow import (
     BrultechGemConfigFlow,
     BrultechGemOptionsFlow,
@@ -20,7 +23,6 @@ from custom_components.brultech_gem.const import (
 )
 from custom_components.brultech_gem.hub import GemHub
 from custom_components.brultech_gem.monitor import GemMonitor
-from homeassistant.helpers import config_validation as cv
 
 from .helpers import make_packet
 
@@ -92,7 +94,7 @@ async def test_general_step() -> None:
 
 
 async def test_general_step_extra_options(monkeypatch) -> None:
-    flow, entry, _ = make_flow()
+    flow, _entry, _ = make_flow()
     enabled: list[bool] = []
     monkeypatch.setattr(flow, "_enable_optional_entities", lambda: enabled.append(True))
     base = {"poll_interval": 20, "temperature_unit": "auto", "ignored_serials": ""}
@@ -188,24 +190,40 @@ async def test_merged_channels_step() -> None:
     assert bad["errors"] == {"base": "invalid_merged"}
     bad = await flow.async_step_merged_channels({"merged_channels": "hello"})
     assert bad["errors"] == {"base": "invalid_merged"}
+    bad = await flow.async_step_merged_channels({"merged_channels": "", "halved_channels": "0"})
+    assert bad["errors"] == {"base": "invalid_halved"}
+    bad = await flow.async_step_merged_channels({"merged_channels": "1+2", "halved_channels": "2"})
+    assert bad["errors"] == {"base": "overlapping_channels"}
 
-    done = await flow.async_step_merged_channels({"merged_channels": "1+2=Dryer"})
+    done = await flow.async_step_merged_channels(
+        {"merged_channels": "1+2=Dryer", "halved_channels": "3"}
+    )
     assert done["type"] == "create_entry"
     assert done["data"]["monitors"][str(SERIAL)]["merged_channels"] == [
         {"channels": [1, 2], "name": "Dryer"}
     ]
+    assert done["data"]["monitors"][str(SERIAL)]["halved_channels"] == [3]
 
 
 async def test_merged_channels_prefilled_and_removable() -> None:
     flow, *_ = make_flow(
-        options={"monitors": {str(SERIAL): {"merged_channels": [{"channels": [1, 2], "name": "Dryer"}]}}}
+        options={
+            "monitors": {
+                str(SERIAL): {
+                    "merged_channels": [{"channels": [1, 2], "name": "Dryer"}],
+                    "halved_channels": [3],
+                }
+            }
+        }
     )
     await flow.async_step_monitor_select({"monitor": str(SERIAL)})
     form = await flow.async_step_merged_channels()
-    (key,) = form["data_schema"].schema
-    assert key.default() == "1+2=Dryer"
-    done = await flow.async_step_merged_channels({"merged_channels": ""})
+    keys = {str(k): k for k in form["data_schema"].schema}
+    assert keys["merged_channels"].default() == "1+2=Dryer"
+    assert keys["halved_channels"].default() == "3"
+    done = await flow.async_step_merged_channels({"merged_channels": "", "halved_channels": ""})
     assert "merged_channels" not in done["data"]["monitors"][str(SERIAL)]
+    assert "halved_channels" not in done["data"]["monitors"][str(SERIAL)]
 
 
 async def test_rescan_forgets_selection_and_removes_stale_entities(
@@ -219,7 +237,7 @@ async def test_rescan_forgets_selection_and_removes_stale_entities(
         SimpleNamespace(entity_id="sensor.stale_power", unique_id=unique("ch7_power")),
         SimpleNamespace(entity_id="sensor.stale_ct", unique_id=unique("ch7_ct_type")),
         SimpleNamespace(entity_id="sensor.voltage", unique_id=unique("voltage")),
-        SimpleNamespace(entity_id="sensor.other", unique_id=f"e1_555_ch7_power"),
+        SimpleNamespace(entity_id="sensor.other", unique_id="e1_555_ch7_power"),
     ]
     removed: list[str] = []
     registry = SimpleNamespace(async_remove=removed.append)

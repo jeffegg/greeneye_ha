@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import socket
 from typing import Any
@@ -33,6 +32,7 @@ from .const import (
     CONF_ENABLED_PULSE,
     CONF_ENABLED_TEMPS,
     CONF_EXTRA_SENSORS,
+    CONF_HALVED,
     CONF_IGNORED_SERIALS,
     CONF_MAIN_CHANNEL,
     CONF_MAX_AMPS,
@@ -73,18 +73,18 @@ from .hub import GemHub
 from .listener import parse_networks, resolve_ipv4
 from .protocol import open_api_connection
 from .settings import (
-    channel_name,
     enabled_channels,
     enabled_pulses,
     enabled_temps,
     exposed_channels,
+    format_halved,
     format_limits,
     format_merged,
     main_channel,
+    parse_halved,
     parse_limits,
     parse_merged,
     pulse_options,
-    temp_name,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -211,7 +211,7 @@ class BrultechGemConfigFlow(ConfigFlow, domain=DOMAIN):
                 await _check_device(host, port, self._device_type)
             except _CONNECT_ERRORS:
                 return "cannot_connect"
-            except Exception:  # noqa: BLE001 - protocol errors vary
+            except Exception:
                 _LOGGER.debug("Device did not answer correctly", exc_info=True)
                 return "cannot_communicate"
             return None
@@ -529,22 +529,41 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
         opts = self._monitor_opts()
         errors: dict[str, str] = {}
         text = format_merged(opts)
+        halved_text = format_halved(opts)
         if user_input is not None:
             text = user_input.get(CONF_MERGED, "")
+            halved_text = user_input.get(CONF_HALVED, "")
             try:
                 merged = parse_merged(text)
                 if any(n > len(monitor.channels) for item in merged for n in item["channels"]):
                     raise ValueError("invalid_merged")
+                halved = parse_halved(halved_text)
+                if any(n > len(monitor.channels) for n in halved):
+                    raise ValueError("invalid_halved")
+                if set(halved) & {n for item in merged for n in item["channels"]}:
+                    raise ValueError("merged_overlap")
             except ValueError as err:
-                errors["base"] = "overlapping_channels" if str(err) == "merged_overlap" else "invalid_merged"
+                code = str(err)
+                if code == "merged_overlap":
+                    errors["base"] = "overlapping_channels"
+                else:
+                    errors["base"] = code if code == "invalid_halved" else "invalid_merged"
             else:
-                options = self._save_monitor(**{CONF_MERGED: merged})
+                options = self._save_monitor(**{CONF_MERGED: merged, CONF_HALVED: halved})
+                monitor_options = options[CONF_MONITORS][str(self._serial)]
                 if not merged:
-                    options[CONF_MONITORS][str(self._serial)].pop(CONF_MERGED, None)
+                    monitor_options.pop(CONF_MERGED, None)
+                if not halved:
+                    monitor_options.pop(CONF_HALVED, None)
                 return self.async_create_entry(data=options)
         return self.async_show_form(
             step_id="merged_channels",
-            data_schema=vol.Schema({vol.Optional(CONF_MERGED, default=text): _text()}),
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_MERGED, default=text): _text(),
+                    vol.Optional(CONF_HALVED, default=halved_text): _text(),
+                }
+            ),
             errors=errors,
             description_placeholders={"serial": str(self._serial)},
         )
@@ -779,7 +798,7 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
                 serial = await _check_device(host, DEFAULT_DEVICE_PORT, DEVICE_TYPE_GEM)
             except _CONNECT_ERRORS:
                 errors["base"] = "cannot_connect"
-            except Exception:  # noqa: BLE001
+            except Exception:
                 errors["base"] = "cannot_communicate"
             else:
                 if serial is not None and int(serial) != self._serial:
@@ -830,7 +849,7 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
                 await hub.async_call_api(monitor, api.set_ct_type, self._channel, user_input["ct_type"])
                 await hub.async_call_api(monitor, api.set_ct_range, self._channel, user_input["ct_range"])
                 await hub.async_refresh_settings(monitor)
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 _LOGGER.warning("Could not update CT settings: %s", err)
                 errors["base"] = "command_failed"
             else:
@@ -869,7 +888,7 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
         )
         try:
             dest_host = await async_get_source_ip(self.hass, target_ip=gem_host or hub.host)
-        except Exception:  # noqa: BLE001
+        except Exception:
             dest_host = ""
         if user_input is not None:
             gem_host = user_input["gem_host"].strip()
@@ -879,7 +898,7 @@ class BrultechGemOptionsFlow(OptionsFlowWithReload):
                 await api.set_packet_destination(
                     async_get_clientsession(self.hass), gem_host, dest_host, dest_port
                 )
-            except (ClientError, OSError, asyncio.TimeoutError):
+            except (TimeoutError, ClientError, OSError):
                 errors["base"] = "cannot_connect"
             else:
                 return self.async_create_entry(data=self._options())

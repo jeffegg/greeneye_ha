@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from siobrultech_protocols.gem.packets import PacketFormatType
+
 from custom_components.brultech_gem.api import parse_all_settings
 from custom_components.brultech_gem.monitor import GemMonitor, _delta
-from siobrultech_protocols.gem.packets import PacketFormatType
 
 from .helpers import make_packet, settings_response
 
@@ -118,6 +119,26 @@ def test_current_apparent_power_and_power_factor() -> None:
     assert channel.watts == 602
     assert channel.apparent_va == pytest.approx(1205)
     assert channel.power_factor == pytest.approx(0.4996, abs=1e-3)
+
+
+def test_halved_channel_reports_circuit_current() -> None:
+    """Both 240 V legs on one channel: current halved, voltage doubled, power untouched."""
+    mon = GemMonitor(1)
+    mon.halved_channels = {1}
+    mon.update_from_packet(make_packet(seconds=0, absolute={1: 0}, currents={1: 20.0}), T0)
+    mon.update_from_packet(
+        make_packet(seconds=10, absolute={1: 24_000}, currents={1: 20.0}),
+        T0 + timedelta(seconds=10),
+    )
+    channel = mon.channels[0]
+    assert channel.amps == 10.0  # circuit current, not the summed CT reading
+    assert channel.watts == 2400  # power is already correct and stays untouched
+    assert channel.apparent_va == pytest.approx(10.0 * 241)  # 240 V times circuit current
+    assert channel.power_factor == pytest.approx(2400 / 2410, abs=1e-3)
+    # An unflagged channel in the same packet is not affected.
+    mon2 = GemMonitor(1)
+    mon2.update_from_packet(make_packet(seconds=0, absolute={1: 0}, currents={1: 20.0}), T0)
+    assert mon2.channels[0].amps == 20.0
 
 
 def test_power_factor_needs_current() -> None:

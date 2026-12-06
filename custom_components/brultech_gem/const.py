@@ -46,6 +46,7 @@ CONF_ENABLED_TEMPS: Final = "enabled_temps"
 CONF_TEMP_NAMES: Final = "temp_names"
 CONF_CONTROL_HOST: Final = "control_host"
 CONF_MERGED: Final = "merged_channels"  # [{"channels": [a, b], "name": "..."}]
+CONF_HALVED: Final = "halved_channels"  # [3]: both 240 V legs on one channel, current halved
 CONF_MAIN_CHANNEL: Final = "main_channel"  # whole-house channel number
 CONF_RUNNING_WATTS: Final = "running_watts"  # "running" binary sensors turn on above this
 CONF_MAX_AMPS: Final = "max_amps"  # {"3": 20.0}: over-current limit per channel

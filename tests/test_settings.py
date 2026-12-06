@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import pytest
+
 from custom_components.brultech_gem.monitor import GemMonitor
 from custom_components.brultech_gem.settings import (
     exposed_channels,
+    format_halved,
     format_merged,
+    halved_channels,
     main_channel,
     merged_specs,
     metered_sources,
+    parse_halved,
     parse_merged,
     single_channels,
 )
@@ -42,6 +46,20 @@ def test_format_merged_round_trips() -> None:
     options = {"merged_channels": parse_merged("1+2=Dryer, 3+4")}
     assert format_merged(options) == "1+2=Dryer, 3+4"
     assert parse_merged(format_merged(options)) == options["merged_channels"]
+
+
+def test_parse_halved_and_round_trip() -> None:
+    assert parse_halved("") == []
+    assert parse_halved(" 5 ;3,  7\n1") == [1, 3, 5, 7]
+    options = {"halved_channels": parse_halved("3, 5")}
+    assert format_halved(options) == "3, 5"
+    assert halved_channels(options) == {3, 5}
+
+
+@pytest.mark.parametrize("text", ["a", "0", "49", "3+4", "3=5", "3, 3", "-1"])
+def test_parse_halved_rejects_garbage(text: str) -> None:
+    with pytest.raises(ValueError, match="invalid_halved"):
+        parse_halved(text)
 
 
 def _monitor() -> GemMonitor:

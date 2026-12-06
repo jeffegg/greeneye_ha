@@ -14,6 +14,7 @@ from .const import (
     CONF_ENABLED_CHANNELS,
     CONF_ENABLED_PULSE,
     CONF_ENABLED_TEMPS,
+    CONF_HALVED,
     CONF_MAIN_CHANNEL,
     CONF_MERGED,
     CONF_PULSE,
@@ -92,6 +93,38 @@ def format_merged(options: dict[str, Any]) -> str:
         name = item.get("name") or ""
         parts.append(f"{first}+{second}" + (f"={name}" if name else ""))
     return ", ".join(parts)
+
+
+def parse_halved(text: str) -> list[int]:
+    """Parse "3, 5" into channel numbers; raises ValueError when invalid."""
+    result: list[int] = []
+    for part in re.split(r"[,;\n]", text):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.isdigit():
+            raise ValueError("invalid_halved")
+        number = int(part)
+        if not 1 <= number <= 48 or number in result:
+            raise ValueError("invalid_halved")
+        result.append(number)
+    return sorted(result)
+
+
+def format_halved(options: dict[str, Any]) -> str:
+    """Inverse of parse_halved for pre-filling the form."""
+    return ", ".join(str(n) for n in options.get(CONF_HALVED, []))
+
+
+def halved_channels(options: dict[str, Any]) -> set[int]:
+    """Channels whose reported current covers both 240 V legs and must be halved."""
+    result: set[int] = set()
+    for number in options.get(CONF_HALVED, []):
+        try:
+            result.add(int(number))
+        except (TypeError, ValueError):
+            continue
+    return result
 
 
 def merged_specs(monitor: GemMonitor, options: dict[str, Any]) -> list[MergedSpec]:

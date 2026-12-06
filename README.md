@@ -112,6 +112,16 @@ The two channels are no longer created as separate sensors. A channel can be par
 only. If your GEM measures a leg against its own voltage reference this is still correct, because
 the GEM computes each leg's energy itself.
 
+### Both legs on one channel (halved current)
+
+If both legs of a 240 V circuit run through a *single* channel (two CTs summed on one input, or
+both conductors through one CT), power and energy are already correct — the GEM sees twice the
+current at half the voltage — but the reported current is twice the real circuit current. List
+those channel numbers under *Configure a GEM > Merge channels for 240 V circuits* in the
+*Channels with both legs (current halved)* field, for example `3, 5`. The current (and the
+over-current alert) then uses the halved value; apparent power and power factor stay correct.
+A channel cannot be both halved and part of a merged pair.
+
 ## Whole-house channel
 
 Choose a *Whole-house channel* in *Configure a GEM > Channels and whole-house channel* to get
@@ -184,9 +194,14 @@ DashBox GEM has no command address and when a GEM's settings cannot be read.
 
 ```powershell
 py -3.14 -m venv .venv
-.\.venv\Scripts\python -m pip install homeassistant==2026.11.3 pytest pytest-asyncio voluptuous-serialize
+.\.venv\Scripts\python -m pip install homeassistant==2026.11.3 pytest pytest-asyncio voluptuous-serialize ruff pre-commit
+.\.venv\Scripts\pre-commit install
 .\.venv\Scripts\python -m pytest
+.\.venv\Scripts\ruff check custom_components tests
 ```
+
+Linting uses [ruff](https://docs.astral.sh/ruff/) (configured in `ruff.toml`) and runs in CI and as
+a pre-commit hook together with JSON/YAML checks.
 
 The tests run the hub against a fake GEM over real TCP sockets and check every config/options form
 and entity platform with a minimal Home Assistant stand-in. It has not been tested against real

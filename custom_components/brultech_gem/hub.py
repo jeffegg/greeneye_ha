@@ -54,6 +54,7 @@ from .const import (
 from .listener import ListenServer, parse_networks, resolve_ipv4
 from .monitor import GemMonitor
 from .protocol import CMD_REQUEST_PACKET, GemProtocol, open_api_connection
+from .settings import halved_channels
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -323,6 +324,7 @@ class GemHub:
                 monitor.apply_cached(cached)
             self.monitors[serial] = monitor
             _LOGGER.info("Discovered GEM %s (%s)", serial, packet.packet_format.name)
+        monitor.halved_channels = halved_channels(self.monitor_options(serial))
         monitor.update_from_packet(packet)
 
         # Reuse the connection we opened ourselves for commands: GEMs accept few

@@ -236,6 +236,9 @@ class GemMonitor:
     packets: int = 0  # number of packets processed so far
     last_packet: Packet | None = None
     rejected_samples: int = 0  # counter readings held back as implausible
+    # Channels carrying both legs of a 240 V circuit: reported current is twice
+    # the circuit current, so it is halved (and the voltage doubled) on arrival.
+    halved_channels: set[int] = field(default_factory=set)
     # Settings remembered from an earlier run, used until the device can be asked again.
     cached: dict[str, Any] | None = None
 
@@ -350,6 +353,20 @@ class GemMonitor:
         self.rejected_samples += 1
         return "hold"
 
+    def _measurements(self, idx: int, packet: Packet) -> tuple[float | None, float | None]:
+        """Current and effective voltage of one channel.
+
+        A halved channel carries both legs of a 240 V circuit, so the CTs report
+        twice the circuit current: halve it and double the voltage. Power (and
+        apparent power, their product) is unaffected.
+        """
+        amps = packet.currents[idx] if packet.currents else None
+        voltage: float | None = packet.voltage
+        if idx + 1 in self.halved_channels:
+            amps = None if amps is None else amps / 2
+            voltage = None if voltage is None else voltage * 2
+        return amps, voltage
+
     def update_from_packet(self, packet: Packet, now: datetime | None = None) -> None:
         """Merge a freshly parsed packet and derive power / rates."""
         now = now or datetime.now(UTC)
@@ -392,8 +409,7 @@ class GemMonitor:
             if verdict == "hold":
                 # Keep the last good counters; current and voltage are still fine.
                 channel.delta_net_ws = None
-                channel.amps = packet.currents[idx] if packet.currents else None
-                channel.voltage = packet.voltage
+                channel.amps, channel.voltage = self._measurements(idx, packet)
                 continue
             if have_baseline and verdict == "ok":
                 assert elapsed is not None and channel.absolute_ws is not None
@@ -416,8 +432,7 @@ class GemMonitor:
                     channel.watts = None
             channel.absolute_ws = new_abs
             channel.polarized_ws = new_pol
-            channel.amps = packet.currents[idx] if packet.currents else None
-            channel.voltage = packet.voltage
+            channel.amps, channel.voltage = self._measurements(idx, packet)
 
         for idx, pulse in enumerate(self.pulses):
             if idx >= len(packet.pulse_counts):

@@ -168,9 +168,10 @@
       },
       "merged_channels": {
         "title": "240 V circuits of GEM {serial}",
-        "description": "Combine the two CT channels of a 240 V circuit into one set of sensors. Write each pair as `1+2` or `1+2=Dryer`, separated by commas. Power and energy are the sum of both legs, the current is their average. Leave empty to remove all pairs.",
+        "description": "Combine the two CT channels of a 240 V circuit into one set of sensors. Write each pair as `1+2` or `1+2=Dryer`, separated by commas. Power and energy are the sum of both legs, the current is their average. Leave empty to remove all pairs.\n\nIf both legs of a 240 V circuit run through one channel (two CTs on one input), power is already correct but the current reads double: list those channel numbers below, separated by commas, and the current is halved.",
         "data": {
-          "merged_channels": "Channel pairs"
+          "merged_channels": "Channel pairs",
+          "halved_channels": "Channels with both legs (current halved)"
         }
       },
       "rescan_channels": {
@@ -196,6 +197,7 @@
       "command_failed": "The GEM did not accept the command.",
       "invalid_per_pulse": "Units per pulse must be greater than zero.",
       "invalid_merged": "Use pairs like 1+2 or 1+2=Dryer with two different, existing channels.",
+      "invalid_halved": "Use existing channel numbers separated by commas, for example 3, 5.",
       "overlapping_channels": "A channel can only be part of one pair.",
       "invalid_networks": "Use addresses or networks like 10.230.0.0/24, separated by commas.",
       "invalid_reconnect": "The longest delay must not be shorter than the first one.",
